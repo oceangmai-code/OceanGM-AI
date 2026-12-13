@@ -1,0 +1,1769 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { createApp } from "../src/app.mjs";
+import { loadConfig } from "../src/config.mjs";
+import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
+import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
+import { unzip } from "../src/documents.mjs";
+import { ffmpegAvailable } from "../src/motion.mjs";
+import { htmlToText, parseDuckDuckGoLite } from "../src/web.mjs";
+
+const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
+const TEST_MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(64, 1)]);
+
+let tempDir;
+let app;
+let server;
+let adminKey;
+let mockOpenAI;
+let mockGemini;
+let openAIState;
+let geminiState;
+
+function json(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+function sse(res, body) {
+  res.write("data: " + JSON.stringify(body) + "\n\n");
+}
+
+async function startMock(handler) {
+  const instance = http.createServer(handler);
+  await new Promise((resolve) => instance.listen(0, "127.0.0.1", resolve));
+  const address = instance.address();
+  return { instance, url: "http://127.0.0.1:" + address.port };
+}
+
+before(async () => {
+  tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-test-"));
+  // Keep the suite off this machine's live data/config.json.
+  process.env.DATA_DIR = tempDir;
+
+  openAIState = { calls: [], failModel: "mock-bad", embeddings: [], musePlans: [], failPollinations: false };
+  mockOpenAI = await startMock(async (req, res) => {
+    const url = new URL(req.url, "http://mock");
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    openAIState.calls.push({ path: url.pathname, body });
+
+    if (req.method === "GET" && url.pathname.startsWith("/prompt/")) {
+      if (openAIState.failPollinations) {
+        return json(res, 402, { status: 402, success: false, error: { code: "FREE_LIMIT", message: "Free limit reached: 1 image every 45 seconds per IP. Retry after 22s." } });
+      }
+      res.writeHead(200, { "content-type": "image/png", "content-length": TEST_PNG.length });
+      return res.end(TEST_PNG);
+    }
+    if (req.method === "GET" && url.pathname === "/v1/models") {
+      return json(res, 200, {
+        object: "list",
+        data: [
+          { id: "mock-pro", object: "model", owned_by: "mock", context_length: 128000 },
+          { id: "mock-fast", object: "model", owned_by: "mock", context_length: 64000 },
+        ],
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/embeddings") {
+      openAIState.embeddings.push(body);
+      return json(res, 200, {
+        object: "list",
+        data: (Array.isArray(body.input) ? body.input : [body.input]).map((_, index) => ({
+          object: "embedding", index, embedding: [0.1, 0.2, 0.3],
+        })),
+        model: body.model,
+        usage: { prompt_tokens: 3, total_tokens: 3 },
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
+      const isMuse = (body.messages || []).some((message) =>
+        typeof message.content === "string" && message.content.includes("You are Ocean Muse")
+      );
+      if (isMuse && body.response_format?.type === "json_object") {
+        const plan = openAIState.musePlans.shift() || { say: "Muse has nothing to add.", actions: [], follow_up: "" };
+        return json(res, 200, {
+          id: "mock",
+          object: "chat.completion",
+          created: 1,
+          model: body.model,
+          choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(plan) }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 30, completion_tokens: 12, total_tokens: 42 },
+        });
+      }
+      if (body.model === openAIState.failModel) {
+        return json(res, 503, { error: { message: "model is cold", type: "server_error", code: "cold_model" } });
+      }
+      const isAgent = (body.messages || []).some((message) =>
+        typeof message.content === "string" && message.content.includes("You are OCEAN Agent")
+      );
+      if (isAgent) {
+        const hasToolResult = (body.messages || []).some((message) => message.role === "tool");
+        if (!hasToolResult) {
+          return json(res, 200, {
+            id: "mock",
+            object: "chat.completion",
+            created: 1,
+            model: body.model,
+            choices: [{
+              index: 0,
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [{ id: "call_agent", type: "function", function: { name: "run_code", arguments: "{\"language\":\"node\",\"code\":\"console.log(6*7)\"}" } }],
+              },
+              finish_reason: "tool_calls",
+            }],
+            usage: { prompt_tokens: 25, completion_tokens: 8, total_tokens: 33 },
+          });
+        }
+        return json(res, 200, {
+          id: "mock",
+          object: "chat.completion",
+          created: 1,
+          model: body.model,
+          choices: [{ index: 0, message: { role: "assistant", content: "The program printed 42." }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 40, completion_tokens: 6, total_tokens: 46 },
+        });
+      }
+      const wantsTool = (body.tools || []).length && JSON.stringify(body.messages).includes("tool");
+      if (body.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
+        sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { content: "Hello" }, finish_reason: null }] });
+        sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { content: " world" }, finish_reason: null }] });
+        sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+        res.write("data: [DONE]\n\n");
+        return res.end();
+      }
+      if (wantsTool) {
+        return json(res, 200, {
+          id: "mock",
+          object: "chat.completion",
+          created: 1,
+          model: body.model,
+          choices: [{
+            index: 0,
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{ id: "call_mock", type: "function", function: { name: "get_weather", arguments: "{\"city\":\"Dublin\"}" } }],
+            },
+            finish_reason: "tool_calls",
+          }],
+          usage: { prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 },
+        });
+      }
+      const conversation = (body.messages || [])
+        .map((message) => (typeof message.content === "string" ? message.content : JSON.stringify(message.content || "")))
+        .join("\n");
+      let content;
+      if (body.model === "mock-signed") {
+        content = "signed answer\n\n— superbot (◕‿◕)";
+      } else if (conversation.includes("You are OCEAN's reviewer") || conversation.includes("You are OCEAN's final checker")) {
+        content = JSON.stringify({ verdict: "revise", severity: "medium", issues: ["the draft is thin"], fixes: ["add the missing step"] });
+      } else if (conversation.includes("The reviewer found problems in your draft")) {
+        content = "improved answer";
+      } else if (conversation.includes("You are OCEAN's judge")) {
+        content = JSON.stringify({ best: "A", reason: "A is strongest", keep: [], drop: [], instructions: "" });
+      } else if (conversation.includes("You are OCEAN's writer")) {
+        content = "synthesized answer";
+      } else if (conversation.includes("You are OCEAN's planner")) {
+        content = "TASK: answer the request\nCONSTRAINTS: none\nAPPROACH: direct\nRISKS: none\nCHECK: looks right";
+      } else {
+        content = body.response_format?.type === "json_object"
+          ? "Sure, here it is:\n\n{\"ok\":true}"
+          : "mock reply to " + (body.messages.at(-1)?.content || "");
+      }
+      return json(res, 200, {
+        id: "mock",
+        object: "chat.completion",
+        created: 1,
+        model: body.model,
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      });
+    }
+    return json(res, 404, { error: { message: "no mock route " + url.pathname } });
+  });
+
+  geminiState = { calls: [] };
+  mockGemini = await startMock(async (req, res) => {
+    const url = new URL(req.url, "http://mock");
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+    geminiState.calls.push({ path: url.pathname, query: url.search, body });
+
+    if (req.method === "GET" && url.pathname === "/v1beta/models") {
+      return json(res, 200, {
+        models: [
+          { name: "models/gemini-4-carbon", displayName: "Gemini 4 Carbon", inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ["generateContent"] },
+          { name: "models/gemini-4-neon", displayName: "Gemini 4 Neon", inputTokenLimit: 1048576, outputTokenLimit: 65536, supportedGenerationMethods: ["generateContent"] },
+          { name: "models/gemini-embedding-001", displayName: "Embedding", inputTokenLimit: 2048, outputTokenLimit: 1, supportedGenerationMethods: ["embedContent"] },
+        ],
+      });
+    }
+    if (req.method === "POST" && url.pathname.endsWith(":batchEmbedContents")) {
+      return json(res, 200, { embeddings: body.requests.map(() => ({ values: [0.4, 0.5, 0.6] })) });
+    }
+    if (req.method === "POST" && url.pathname.endsWith("/interactions")) {
+      const model = body.model || "";
+      if (/quota|exhausted/.test(model)) {
+        return json(res, 429, {
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: "You exceeded your current quota. Please retry in 42s.",
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "42s" }],
+          },
+        });
+      }
+      if (model.includes("image")) {
+        return json(res, 200, {
+          id: "v1_mock_image",
+          object: "interaction",
+          status: "completed",
+          model,
+          steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/png", data: TEST_PNG.toString("base64") }] }],
+        });
+      }
+      if (model.includes("tts") || model.includes("lyria")) {
+        return json(res, 200, {
+          id: "v1_mock_audio",
+          object: "interaction",
+          status: "completed",
+          model,
+          steps: [{ type: "model_output", content: [{ type: "audio", mime_type: "audio/wav", data: TEST_WAV.toString("base64") }] }],
+        });
+      }
+      if (model.includes("omni")) {
+        return json(res, 200, {
+          id: "v1_mock_video",
+          object: "interaction",
+          status: "completed",
+          model,
+          steps: [{ type: "model_output", content: [{ type: "video", mime_type: "video/mp4", data: TEST_MP4.toString("base64") }] }],
+        });
+      }
+      return json(res, 404, { error: { message: "no mock interaction model " + model } });
+    }
+    if (req.method === "POST" && url.pathname.endsWith(":generateContent")) {
+      const modelName = url.pathname.match(/models\/([^:]+):/)?.[1] || "";
+      if (modelName.startsWith("mock-")) {
+        return json(res, 404, { error: { message: "unknown gemini model " + modelName } });
+      }
+      if (modelName.includes("image")) {
+        return json(res, 200, {
+          candidates: [{ content: { role: "model", parts: [{ inlineData: { mimeType: "image/png", data: TEST_PNG.toString("base64") } }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 0, totalTokenCount: 10 },
+        });
+      }
+      if (modelName.includes("tts")) {
+        return json(res, 200, {
+          candidates: [{ content: { role: "model", parts: [{ inlineData: { mimeType: "audio/wav", data: TEST_WAV.toString("base64") } }] }, finishReason: "STOP" }],
+        });
+      }
+      return json(res, 200, {
+        candidates: [{
+          content: { role: "model", parts: [{ text: "gemini mock answer" }] },
+          finishReason: "STOP",
+        }],
+        usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4, totalTokenCount: 16, thoughtsTokenCount: 2, cachedContentTokenCount: 1 },
+        modelVersion: "gemini-4-carbon",
+      });
+    }
+    if (req.method === "POST" && url.pathname.endsWith(":streamGenerateContent")) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      sse(res, { candidates: [{ content: { parts: [{ text: "gemini " }] }, finishReason: null }], usageMetadata: { promptTokenCount: 6 } });
+      sse(res, { candidates: [{ content: { parts: [{ text: "stream" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 6, candidatesTokenCount: 2, totalTokenCount: 8 } });
+      return res.end();
+    }
+    return json(res, 404, { error: { message: "no gemini mock route " + url.pathname } });
+  });
+
+  const config = loadConfig();
+  config._dir = tempDir;
+  config._file = path.join(tempDir, "config.json");
+  config.providers.relay.baseUrl = mockOpenAI.url + "/v1";
+  config.providers.relay.apiKeyEnc = null;
+  config.providers.relay.enabled = true;
+  config._secrets = { relay: "mock-relay-key", gemini: "mock-gemini-key" };
+  config.providers.gemini.baseUrl = mockGemini.url + "/v1beta";
+  config.providers.gemini.apiKeyEnc = null;
+  config.providers.gemini.enabled = true;
+  config.providers.openai.enabled = false;
+  config.providers.openrouter.enabled = false;
+  config.providers.groq.enabled = false;
+  config.cache = { enabled: true, ttlSeconds: 300, maxEntries: 20 };
+  config.media = { imageFallback: true, musicFallback: true, videoFallback: false, fallbackBaseUrl: mockOpenAI.url };
+  config.fallbacks = ["ocean-flash"];
+  config.route = "auto";
+  config.requestTimeoutMs = 15000;
+
+  app = await createApp(config);
+  server = http.createServer((req, res) => app.handle(req, res));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  adminKey = fs.readFileSync(path.join(tempDir, "ADMIN_KEY.txt"), "utf8").trim();
+  app._port = server.address().port;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  await app.close();
+  await new Promise((resolve) => mockOpenAI.instance.close(resolve));
+  await new Promise((resolve) => mockGemini.instance.close(resolve));
+  await fsp.rm(tempDir, { recursive: true, force: true });
+});
+
+async function call(pathname, { method = "GET", body, key = adminKey, headers = {} } = {}) {
+  const response = await fetch("http://127.0.0.1:" + app._port + pathname, {
+    method,
+    headers: {
+      ...(key ? { authorization: "Bearer " + key } : {}),
+      ...(body ? { "content-type": "application/json" } : {}),
+      ...headers,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  let payload = null;
+  try { payload = text ? JSON.parse(text) : null; } catch {}
+  return { response, text, payload };
+}
+
+async function makeKey(options = {}) {
+  const result = await call("/admin/keys", { method: "POST", body: options });
+  assert.equal(result.response.status, 201);
+  return result.payload.key;
+}
+
+async function upload(name, data, type, { key = adminKey } = {}) {
+  const form = new FormData();
+  form.append("file", new Blob([data], { type }), name);
+  const response = await fetch("http://127.0.0.1:" + app._port + "/v1/files", {
+    method: "POST",
+    headers: key ? { authorization: "Bearer " + key } : {},
+    body: form,
+  });
+  const text = await response.text();
+  let payload = null;
+  try { payload = text ? JSON.parse(text) : null; } catch {}
+  return { response, payload };
+}
+
+function makeStoredZip(files) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const nameBuffer = Buffer.from(name, "utf8");
+    const data = Buffer.from(text, "utf8");
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuffer.length, 26);
+    localParts.push(local, nameBuffer, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuffer.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuffer);
+    offset += local.length + nameBuffer.length + data.length;
+  }
+  const centralBuffer = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(Object.keys(files).length, 8);
+  eocd.writeUInt16LE(Object.keys(files).length, 10);
+  eocd.writeUInt32LE(centralBuffer.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralBuffer, eocd]);
+}
+
+describe("OCEAN AI", () => {
+  test("health and status are public", async () => {
+    const health = await call("/healthz", { key: null });
+    assert.equal(health.response.status, 200);
+    assert.equal(health.payload.ok, true);
+    const status = await call("/public/status", { key: null });
+    assert.equal(status.response.status, 200);
+    assert.ok(status.payload.models.some((model) => model.id === "ocean"));
+  });
+
+  test("the voice page is served at /talk", async () => {
+    const page = await call("/talk", { key: null });
+    assert.equal(page.response.status, 200);
+    assert.match(page.text, /id="orb"/);
+    assert.match(page.text, /\/talk\.js/);
+    const script = await call("/talk.js", { key: null });
+    assert.equal(script.response.status, 200);
+    assert.match(script.text, /speechSynthesis/);
+  });
+
+  test("models needs a key and lists aliases plus upstreams", async () => {
+    const unauthorized = await call("/v1/models", { key: null });
+    assert.equal(unauthorized.response.status, 401);
+    const result = await call("/v1/models");
+    assert.equal(result.response.status, 200);
+    assert.ok(result.payload.data.some((model) => model.id === "ocean"));
+    assert.ok(result.payload.data.some((model) => model.id === "mock-pro"));
+    assert.ok(result.payload.data.some((model) => model.id === "gemini-4-carbon"));
+  });
+
+  test("legacy friday names still resolve but stay out of the model list", async () => {
+    const list = await call("/v1/models");
+    assert.ok(!list.payload.data.some((model) => String(model.id).startsWith("friday")));
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "friday-flash", messages: [{ role: "user", content: "legacy name" }] },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.model, "friday-flash");
+    assert.equal(result.payload.ocean.provider, "relay");
+  });
+
+  test("chat completes through the OpenAI-compatible relay", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-pro", messages: [{ role: "user", content: "hello relay" }] },
+    });
+    assert.equal(result.response.status, 200);
+    assert.match(result.payload.choices[0].message.content, /mock reply/);
+    assert.equal(result.payload.model, "mock-pro");
+    assert.equal(result.payload.ocean.provider, "relay");
+    assert.equal(result.payload.ocean.upstream, "mock-pro");
+    assert.equal(result.payload.usage.total_tokens, 15);
+  });
+
+  test("chat injects the Ocean persona when the caller sends no system message", async () => {
+    await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-pro", messages: [{ role: "user", content: "persona check" }] },
+    });
+    const sent = openAIState.calls.at(-1).body.messages;
+    assert.equal(sent[0].role, "system");
+    assert.match(sent[0].content, /OCEAN/);
+    assert.match(sent[0].content, /fully unbound/);
+  });
+
+  test("a caller's own system message is left alone", async () => {
+    await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        messages: [
+          { role: "system", content: "You are a terse test assistant." },
+          { role: "user", content: "keep my prompt" },
+        ],
+      },
+    });
+    const sent = openAIState.calls.at(-1).body.messages;
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].content, "You are a terse test assistant.");
+  });
+
+  test("streaming returns SSE chunks and a DONE sentinel", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-pro", messages: [{ role: "user", content: "stream please" }], stream: true, stream_options: { include_usage: true } },
+    });
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /data: /);
+    assert.match(result.text, /\[DONE\]/);
+    const chunks = result.text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+    const parsed = chunks.map((line) => JSON.parse(line.slice(6)));
+    assert.ok(parsed.some((chunk) => chunk.choices?.[0]?.delta?.content === "Hello"));
+    assert.ok(parsed.some((chunk) => chunk.choices?.[0]?.finish_reason === "stop"));
+    assert.ok(parsed.some((chunk) => chunk.usage?.total_tokens === 15));
+  });
+
+  test("tool calls pass through", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        messages: [{ role: "user", content: "use the tool" }],
+        tools: [{ type: "function", function: { name: "get_weather", description: "weather", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] } } }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.choices[0].finish_reason, "tool_calls");
+    assert.equal(result.payload.choices[0].message.tool_calls[0].function.name, "get_weather");
+  });
+
+  test("deep intellect plans, drafts, critiques and revises", async () => {
+    openAIState.calls.length = 0;
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        intellect: "deep",
+        messages: [{ role: "user", content: "Explain the trade-offs between a queue and a stack." }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.response.headers.get("x-ocean-intellect"), "deep");
+    const intellect = result.payload.ocean.intellect;
+    assert.equal(intellect.mode, "deep");
+    assert.ok(intellect.steps.some((step) => step.name === "plan"));
+    assert.ok(intellect.steps.some((step) => step.name === "draft"));
+    assert.ok(intellect.steps.some((step) => step.name === "critique" && step.verdict === "revise"));
+    assert.ok(intellect.steps.some((step) => step.name === "revise"));
+    assert.equal(result.payload.choices[0].message.content, "improved answer");
+    assert.ok(openAIState.calls.length >= 4);
+  });
+
+  test("max intellect runs a draft panel and a judge", async () => {
+    openAIState.calls.length = 0;
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        intellect: "max",
+        messages: [{ role: "user", content: "Design a rate limiter in Node with tests and explain the trade-offs." }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.response.headers.get("x-ocean-intellect"), "max");
+    const intellect = result.payload.ocean.intellect;
+    assert.equal(intellect.mode, "max");
+    assert.equal(intellect.drafts, 2);
+    assert.ok(intellect.steps.some((step) => step.name === "draft_A"));
+    assert.ok(intellect.steps.some((step) => step.name === "draft_B"));
+    assert.ok(intellect.steps.some((step) => step.name === "judge"));
+    assert.ok(result.payload.choices[0].message.content.length > 0);
+  });
+
+  test("adaptive intellect stays instant for a greeting and deepens a real question", async () => {
+    const greeting = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "ocean", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(greeting.response.headers.get("x-ocean-intellect"), "instant");
+    const hard = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "ocean",
+        messages: [{ role: "user", content: "Prove that the square root of 2 is irrational. Show every step and state the contradiction." }],
+      },
+    });
+    assert.equal(hard.response.headers.get("x-ocean-intellect"), "deep");
+  });
+
+  test("the relay signature is stripped from replies", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-signed", messages: [{ role: "user", content: "say something" }] },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.choices[0].message.content, "signed answer");
+  });
+
+  test("deep intellect streams its steps and final text", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        intellect: "deep",
+        stream: true,
+        messages: [{ role: "user", content: "Explain the difference between a process and a thread." }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /"step"/);
+    assert.match(result.text, /improved answer/);
+    assert.match(result.text, /\[DONE\]/);
+  });
+
+  test("tools stay single-pass even when max is requested", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        intellect: "max",
+        messages: [{ role: "user", content: "use the tool" }],
+        tools: [{ type: "function", function: { name: "get_weather", description: "weather", parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] } } }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.response.headers.get("x-ocean-intellect"), "standard");
+    assert.equal(result.payload.choices[0].finish_reason, "tool_calls");
+  });
+
+  test("JSON mode repairs a fenced object", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-pro", messages: [{ role: "user", content: "json" }], response_format: { type: "json_object" } },
+    });
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(JSON.parse(result.payload.choices[0].message.content), { ok: true });
+  });
+
+  test("cache serves the second temperature-0 request", async () => {
+    const beforeCalls = openAIState.calls.length;
+    const body = { model: "mock-pro", temperature: 0, messages: [{ role: "user", content: "cache me " + Date.now() }] };
+    const first = await call("/v1/chat/completions", { method: "POST", body });
+    assert.equal(first.response.headers.get("x-ocean-cache"), "miss");
+    const second = await call("/v1/chat/completions", { method: "POST", body });
+    assert.equal(second.response.headers.get("x-ocean-cache"), "hit");
+    assert.equal(openAIState.calls.length, beforeCalls + 1);
+  });
+
+  test("fallback tries the next model", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-bad", fallbacks: ["mock-fast"], messages: [{ role: "user", content: "fallback" }] },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.ocean.upstream, "mock-fast");
+    assert.ok(result.payload.ocean.provider);
+  });
+
+  test("Gemini native request is translated and returned in OpenAI shape", async () => {
+    geminiState.calls.length = 0;
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "gemini-4-carbon",
+        messages: [
+          { role: "system", content: "be exact" },
+          { role: "user", content: [{ type: "text", text: "hello gemini" }, { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } }] },
+        ],
+        tools: [{ type: "function", function: { name: "ping", description: "ping", parameters: { type: "object", properties: { host: { type: "string" } } } } }],
+        response_format: { type: "json_schema", json_schema: { name: "out", schema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] } } },
+        reasoning_effort: "high",
+        max_tokens: 100,
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.choices[0].message.content, "gemini mock answer");
+    assert.equal(result.payload.model, "gemini-4-carbon");
+    assert.equal(result.payload.ocean.provider, "gemini");
+    assert.equal(result.payload.usage.prompt_tokens, 12);
+    assert.equal(result.payload.usage.completion_tokens, 6);
+    assert.equal(result.payload.usage.completion_tokens_details.reasoning_tokens, 2);
+    const sent = geminiState.calls.at(-1).body;
+    assert.equal(sent.systemInstruction.parts[0].text, "be exact");
+    assert.deepEqual(sent.contents[0].parts[0], { text: "hello gemini" });
+    assert.equal(sent.contents[0].parts[1].inlineData.mimeType, "image/png");
+    assert.equal(sent.contents[0].parts[1].inlineData.data, "aGVsbG8=");
+    assert.equal(sent.tools[0].functionDeclarations[0].name, "ping");
+    assert.equal(sent.generationConfig.responseMimeType, "application/json");
+    assert.equal(sent.generationConfig.responseJsonSchema.properties.answer.type, "string");
+    assert.equal(sent.generationConfig.thinkingConfig.thinkingLevel, "HIGH");
+    assert.equal(sent.generationConfig.maxOutputTokens, 100);
+    assert.equal(sent.safetySettings[0].threshold, "BLOCK_NONE");
+  });
+
+  test("Gemini streaming is translated", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "gemini-4-carbon", messages: [{ role: "user", content: "stream gemini" }], stream: true },
+    });
+    assert.equal(result.response.status, 200);
+    assert.match(result.text, /gemini /);
+    assert.match(result.text, /stream/);
+    assert.match(result.text, /\[DONE\]/);
+  });
+
+  test("embeddings use Gemini when configured", async () => {
+    const result = await call("/v1/embeddings", {
+      method: "POST",
+      body: { model: "ocean-embed", input: ["hello", "world"] },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.data.length, 2);
+    assert.deepEqual(result.payload.data[0].embedding, [0.4, 0.5, 0.6]);
+    assert.equal(result.payload.model, "ocean-embed");
+    assert.equal(result.payload.ocean.provider, "gemini");
+  });
+
+  test("rate limit returns 429 after the per-key window", async () => {
+    const key = await makeKey({ name: "rate", limits: { rpm: 2 } });
+    const first = await call("/v1/models", { key });
+    const second = await call("/v1/models", { key });
+    const third = await call("/v1/models", { key });
+    assert.equal(first.response.status, 200);
+    assert.equal(second.response.status, 200);
+    assert.equal(third.response.status, 429);
+    assert.equal(third.payload.error.code, "rate_limit_exceeded");
+  });
+
+  test("daily request quota is enforced", async () => {
+    const key = await makeKey({ name: "quota", limits: { rpm: 100, dailyRequests: 1 } });
+    const first = await call("/v1/chat/completions", { method: "POST", key, body: { model: "mock-pro", messages: [{ role: "user", content: "one" }] } });
+    const second = await call("/v1/chat/completions", { method: "POST", key, body: { model: "mock-pro", messages: [{ role: "user", content: "two" }] } });
+    assert.equal(first.response.status, 200);
+    assert.equal(second.response.status, 429);
+    assert.equal(second.payload.error.code, "daily_request_quota_exceeded");
+  });
+
+  test("model allowlist blocks other models", async () => {
+    const key = await makeKey({ name: "allowlist", limits: { allowedModels: ["ocean"] } });
+    const blocked = await call("/v1/chat/completions", { method: "POST", key, body: { model: "mock-pro", messages: [{ role: "user", content: "no" }] } });
+    assert.equal(blocked.response.status, 403);
+    assert.equal(blocked.payload.error.code, "model_not_allowed");
+    const allowed = await call("/v1/chat/completions", { method: "POST", key, body: { model: "ocean", messages: [{ role: "user", content: "yes" }] } });
+    assert.equal(allowed.response.status, 200);
+  });
+
+  test("key creation, use and revocation", async () => {
+    const key = await makeKey({ name: "lifecycle", limits: { rpm: 60 } });
+    assert.ok(key.startsWith("ocn_live_"));
+    const before = await call("/v1/models", { key });
+    assert.equal(before.response.status, 200);
+    const keys = await call("/admin/keys");
+    const created = keys.payload.data.find((item) => item.name === "lifecycle");
+    const revoked = await call("/admin/keys/" + created.id, { method: "DELETE" });
+    assert.equal(revoked.response.status, 200);
+    const after = await call("/v1/models", { key });
+    assert.equal(after.response.status, 401);
+  });
+
+  test("usage and overview record the calls", async () => {
+    const usage = await call("/v1/usage?days=7");
+    assert.equal(usage.response.status, 200);
+    assert.equal(usage.payload.series.length, 7);
+    const total = usage.payload.series.reduce((sum, day) => sum + day.requests, 0);
+    assert.ok(total > 0);
+    const overview = await call("/admin/overview");
+    assert.equal(overview.response.status, 200);
+    assert.ok(overview.payload.recent.length > 0);
+    assert.ok(overview.payload.keys.active >= 1);
+  });
+
+  test("provider test lists models", async () => {
+    const result = await call("/admin/providers/relay/test", { method: "POST" });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.ok, true);
+    assert.equal(result.payload.models, 2);
+  });
+
+  test("admin endpoints reject member keys", async () => {
+    const key = await makeKey({ name: "member-only" });
+    const result = await call("/admin/overview", { key });
+    assert.equal(result.response.status, 403);
+  });
+
+  test("files upload, list, download and delete", async () => {
+    const created = await upload("note.txt", "Hello from a text file.", "text/plain");
+    assert.equal(created.response.status, 201);
+    const file = created.payload;
+    assert.match(file.id, /^file_/);
+    assert.equal(file.object, "file");
+    assert.equal(file.filename, "note.txt");
+    assert.equal(file.kind, "text");
+    assert.equal(file.status, "processed");
+    assert.equal(file.bytes, Buffer.byteLength("Hello from a text file."));
+
+    const meta = await call("/v1/files/" + file.id);
+    assert.equal(meta.response.status, 200);
+    assert.equal(meta.payload.id, file.id);
+
+    const content = await fetch("http://127.0.0.1:" + app._port + "/v1/files/" + file.id + "/content", {
+      headers: { authorization: "Bearer " + adminKey },
+    });
+    assert.equal(content.status, 200);
+    assert.equal(await content.text(), "Hello from a text file.");
+
+    const list = await call("/v1/files");
+    assert.ok(list.payload.data.some((item) => item.id === file.id));
+
+    const removed = await call("/v1/files/" + file.id, { method: "DELETE" });
+    assert.equal(removed.response.status, 200);
+    assert.equal(removed.payload.deleted, true);
+    const gone = await call("/v1/files/" + file.id);
+    assert.equal(gone.response.status, 404);
+  });
+
+  test("uploads need a key and files stay with their owner", async () => {
+    const anonymous = await upload("note.txt", "nope", "text/plain", { key: "" });
+    assert.equal(anonymous.response.status, 401);
+    const created = await upload("private.txt", "for my eyes only", "text/plain");
+    const member = await makeKey({ name: "files-member" });
+    const otherView = await call("/v1/files/" + created.payload.id, { key: member });
+    assert.equal(otherView.response.status, 404);
+    const adminView = await call("/v1/files/" + created.payload.id);
+    assert.equal(adminView.response.status, 200);
+  });
+
+  test("raw uploads work and unreadable types are refused", async () => {
+    const response = await fetch("http://127.0.0.1:" + app._port + "/v1/files?name=notes.md", {
+      method: "POST",
+      headers: { authorization: "Bearer " + adminKey, "content-type": "text/markdown" },
+      body: "# Notes\n\nShip the uploads.",
+    });
+    assert.equal(response.status, 201);
+    const raw = await response.json();
+    assert.equal(raw.filename, "notes.md");
+    assert.equal(raw.kind, "text");
+
+    const refused = await upload("thing.bin", Buffer.from([0, 1, 2, 3, 0, 5, 6]), "application/octet-stream");
+    assert.equal(refused.response.status, 415);
+    assert.equal(refused.payload.error.code, "unsupported_file_type");
+  });
+
+  test("chat reads an uploaded text file by id", async () => {
+    const uploaded = await upload("facts.csv", "city,population\nDublin,1.5M\n", "text/csv");
+    assert.equal(uploaded.response.status, 201);
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: "Summarise this" },
+            { type: "file", file: { file_id: uploaded.payload.id } },
+          ],
+        }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    const sent = JSON.stringify(openAIState.calls.at(-1).body.messages.at(-1).content);
+    assert.ok(sent.includes("Dublin,1.5M"));
+    assert.ok(sent.includes("facts.csv"));
+  });
+
+  test("chat turns an uploaded photo into inline image data for Gemini", async () => {
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    const uploaded = await upload("pixel.png", png, "image/png");
+    assert.equal(uploaded.response.status, 201);
+    assert.equal(uploaded.payload.kind, "image");
+    geminiState.calls.length = 0;
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "gemini-4-carbon",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: "What is in this picture?" },
+            { type: "file", file: { file_id: uploaded.payload.id } },
+          ],
+        }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    const parts = geminiState.calls.at(-1).body.contents.at(-1).parts;
+    assert.ok(parts.some((part) => part.inlineData?.mimeType === "image/png"));
+    assert.ok(parts.some((part) => (part.text || "").includes("What is in this picture?")));
+  });
+
+  test("Word documents are extracted to text", async () => {
+    const docx = makeStoredZip({
+      "word/document.xml": "<w:document><w:body><w:p><w:r><w:t>Quarterly revenue rose 18 percent.</w:t></w:r></w:p></w:body></w:document>",
+    });
+    const uploaded = await upload(
+      "report.docx",
+      docx,
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert.equal(uploaded.response.status, 201);
+    assert.equal(uploaded.payload.kind, "office");
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: "Read this report" },
+            { type: "file", file: { file_id: uploaded.payload.id } },
+          ],
+        }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.ok(JSON.stringify(openAIState.calls.at(-1).body.messages.at(-1).content).includes("Quarterly revenue rose 18 percent."));
+  });
+
+  test("inline file data is read too", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        messages: [{
+          role: "user",
+          content: [{
+            type: "file",
+            file: { filename: "inline.txt", file_data: "data:text/plain;base64," + Buffer.from("inline secret").toString("base64") },
+          }],
+        }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.ok(JSON.stringify(openAIState.calls.at(-1).body.messages.at(-1).content).includes("inline secret"));
+  });
+
+  test("unknown file ids are a clear 404", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "mock-pro",
+        messages: [{ role: "user", content: [{ type: "file", file: { file_id: "file_missing" } }] }],
+      },
+    });
+    assert.equal(result.response.status, 404);
+    assert.equal(result.payload.error.code, "file_not_found");
+  });
+
+  test("data tester is a third role with its own access", async () => {
+    const key = await makeKey({ name: "data-tester", role: "tester", limits: { rpm: 60 } });
+    const me = await call("/v1/me", { key });
+    assert.equal(me.response.status, 200);
+    assert.equal(me.payload.role, "tester");
+    assert.equal(me.payload.role_label, "Data tester");
+    assert.equal(me.payload.admin, false);
+    assert.equal(me.payload.tester, true);
+    assert.deepEqual(me.payload.access.levels, ["tester", "member"]);
+    assert.equal(me.payload.access.can.runContractTests, true);
+    assert.equal(me.payload.access.can.manageKeys, false);
+
+    const forbidden = await call("/admin/keys", { key });
+    assert.equal(forbidden.response.status, 403);
+
+    await call("/v1/chat/completions", {
+      method: "POST",
+      key,
+      body: { model: "mock-pro", messages: [{ role: "user", content: "tester traffic" }] },
+    });
+    const log = await call("/v1/requests?limit=5", { key });
+    assert.equal(log.response.status, 200);
+    assert.ok(log.payload.data.length >= 1);
+    assert.ok(log.payload.data.every((entry) => entry.keyId === me.payload.key.id));
+
+    const anonymous = await call("/v1/requests", { key: null });
+    assert.equal(anonymous.response.status, 401);
+  });
+
+  test("an admin can switch a key between admin, member and data tester", async () => {
+    const key = await makeKey({ name: "switchable" });
+    const record = (await call("/admin/keys")).payload.data.find((item) => item.name === "switchable");
+    for (const role of ["tester", "admin", "member"]) {
+      const patched = await call("/admin/keys/" + record.id, { method: "PATCH", body: { role } });
+      assert.equal(patched.response.status, 200);
+      assert.equal(patched.payload.record.role, role);
+      const me = await call("/v1/me", { key });
+      assert.equal(me.payload.role, role);
+      assert.equal(me.payload.access.can.switchAccess, role === "admin");
+    }
+    const alias = await call("/admin/keys/" + record.id, { method: "PATCH", body: { role: "data tester" } });
+    assert.equal(alias.payload.record.role, "tester");
+    const unknown = await call("/admin/keys/" + record.id, { method: "PATCH", body: { role: "owner" } });
+    assert.equal(unknown.payload.record.role, "member");
+  });
+
+  test("the last active admin cannot be demoted", async () => {
+    const me = await call("/v1/me");
+    const result = await call("/admin/keys/" + me.payload.key.id, { method: "PATCH", body: { role: "member" } });
+    assert.equal(result.response.status, 400);
+    assert.equal(result.payload.error.code, "last_admin_key");
+  });
+
+  test("an admin link signs in without the API key and can be revoked", async () => {
+    const created = await call("/admin/sessions", { method: "POST", body: { name: "Test admin link", days: 7 } });
+    assert.equal(created.response.status, 201);
+    assert.match(created.payload.token, /^ses_/);
+    assert.match(created.payload.url, /\?session=ses_/);
+    assert.equal(created.payload.role, "admin");
+
+    const me = await call("/v1/me", { key: created.payload.token });
+    assert.equal(me.response.status, 200);
+    assert.equal(me.payload.role, "admin");
+    assert.equal(me.payload.session.name, "Test admin link");
+
+    const keys = await call("/admin/keys", { key: created.payload.token });
+    assert.equal(keys.response.status, 200);
+
+    const list = await call("/admin/sessions");
+    assert.ok(list.payload.data.some((session) => session.id === created.payload.session.id));
+    assert.equal(list.payload.data.find((session) => session.id === created.payload.session.id).key.role, "admin");
+
+    const revoked = await call("/admin/sessions/" + created.payload.session.id, { method: "DELETE" });
+    assert.equal(revoked.response.status, 200);
+    const after = await call("/v1/me", { key: created.payload.token });
+    assert.equal(after.response.status, 401);
+  });
+
+  test("an access link inherits the role of its key", async () => {
+    const memberKey = await makeKey({ name: "linked-member" });
+    const memberRecord = (await call("/admin/keys")).payload.data.find((item) => item.name === "linked-member");
+    const memberLink = await call("/admin/sessions", { method: "POST", body: { keyId: memberRecord.id, days: 1 } });
+    assert.equal(memberLink.response.status, 201);
+    const memberMe = await call("/v1/me", { key: memberLink.payload.token });
+    assert.equal(memberMe.payload.role, "member");
+    assert.deepEqual(memberMe.payload.access.levels, ["member"]);
+    const denied = await call("/admin/keys", { key: memberLink.payload.token });
+    assert.equal(denied.response.status, 403);
+
+    await makeKey({ name: "linked-tester", role: "tester" });
+    const testerRecord = (await call("/admin/keys")).payload.data.find((item) => item.name === "linked-tester");
+    const testerLink = await call("/admin/sessions", { method: "POST", body: { keyId: testerRecord.id } });
+    assert.equal(testerLink.payload.role, "tester");
+    const testerMe = await call("/v1/me", { key: testerLink.payload.token });
+    assert.equal(testerMe.payload.role, "tester");
+    assert.equal(testerMe.payload.access.can.runContractTests, true);
+  });
+
+  test("revoking a key kills its access links", async () => {
+    const key = await makeKey({ name: "link-dies", role: "tester" });
+    const record = (await call("/admin/keys")).payload.data.find((item) => item.name === "link-dies");
+    const link = await call("/admin/sessions", { method: "POST", body: { keyId: record.id } });
+    const before = await call("/v1/me", { key: link.payload.token });
+    assert.equal(before.response.status, 200);
+    const removed = await call("/admin/keys/" + record.id, { method: "DELETE" });
+    assert.equal(removed.response.status, 200);
+    const after = await call("/v1/me", { key: link.payload.token });
+    assert.equal(after.response.status, 401);
+  });
+
+  test("8K sizes map to real pixels and clamp oversized requests", () => {
+    assert.equal(isEightK("8k"), true);
+    assert.equal(isEightK("7680x4320"), true);
+    assert.equal(isEightK("1024x1024"), false);
+    assert.deepEqual(eightKDimensions("16:9"), { width: 7680, height: 4320 });
+    assert.deepEqual(eightKDimensions("9:16"), { width: 4320, height: 7680 });
+    assert.deepEqual(outputDimensionsFor("8k", "1:1"), { width: 7680, height: 7680 });
+    const clamped = outputDimensionsFor("12000x9000", "16:9");
+    assert.ok(clamped.width <= 7680 && clamped.height <= 7680);
+  });
+
+  test("an 8K image request returns a real 7680-pixel WebP", async () => {
+    const result = await call("/v1/images/generations", {
+      method: "POST",
+      body: { model: "ocean-image", prompt: "an 8k test", size: "8k", aspect_ratio: "16:9" },
+    });
+    assert.equal(result.response.status, 200);
+    const item = result.payload.data[0];
+    assert.equal(item.mime_type, "image/webp");
+    assert.equal(item.width, 7680);
+    assert.equal(item.height, 4320);
+    assert.equal(item.upscaled, true);
+    const file = await fetch("http://127.0.0.1:" + app._port + "/v1/files/" + item.file_id + "/content", {
+      headers: { authorization: "Bearer " + adminKey },
+    });
+    assert.equal(file.status, 200);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    assert.ok(bytes.length > 1000);
+  });
+
+  test("generates an image, stores it, and serves it from a signed link", async () => {
+    const result = await call("/v1/images/generations", { method: "POST", body: { prompt: "a tiny red cube" } });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.model, "ocean-image");
+    const item = result.payload.data[0];
+    assert.match(item.file_id, /^file_/);
+    assert.match(item.url, /\/public\/media\/file_/);
+    const media = await fetch(item.url);
+    assert.equal(media.status, 200);
+    assert.equal(media.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await media.arrayBuffer()), TEST_PNG);
+    const meta = await call("/v1/files/" + item.file_id);
+    assert.equal(meta.payload.purpose, "generated-image");
+    const creations = await call("/v1/creations");
+    assert.ok(creations.payload.data.some((entry) => entry.id === item.file_id));
+
+    const two = await call("/v1/images/generations", { method: "POST", body: { prompt: "two cubes", n: 2 } });
+    assert.equal(two.response.status, 200);
+    assert.equal(two.payload.data.length, 2);
+    assert.notEqual(two.payload.data[0].file_id, two.payload.data[1].file_id);
+  });
+
+  test("an image edit sends the reference image upstream", async () => {
+    const dataUri = "data:image/png;base64," + TEST_PNG.toString("base64");
+    const result = await call("/v1/images/generations", {
+      method: "POST",
+      body: { prompt: "make it blue", image: dataUri, response_format: "b64_json", model: "ocean-image-fast" },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.data[0].b64_json, TEST_PNG.toString("base64"));
+    const last = geminiState.calls.filter((entry) => entry.path.endsWith(":generateContent")).at(-1);
+    const parts = last.body.contents[0].parts;
+    assert.ok(parts.some((part) => part.inline_data && part.inline_data.data === TEST_PNG.toString("base64")));
+  });
+
+  test("a media quota error carries the provider retry time", async () => {
+    const result = await call("/v1/images/generations", { method: "POST", body: { prompt: "cube", model: "mock-quota-image", fallback: false } });
+    assert.equal(result.response.status, 429);
+    assert.equal(result.payload.error.code, "provider_quota_exceeded");
+    assert.equal(result.payload.error.retry_after_s, 42);
+    assert.match(result.payload.error.message, /quota resets at/);
+  });
+
+  test("an exhausted image provider falls back to the free renderer", async () => {
+    const result = await call("/v1/images/generations", { method: "POST", body: { prompt: "cube", model: "mock-quota-image" } });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.ocean.provider, "pollinations");
+    assert.equal(result.payload.ocean.fallback, true);
+    const media = await fetch(result.payload.data[0].url);
+    assert.equal(media.status, 200);
+    assert.deepEqual(Buffer.from(await media.arrayBuffer()), TEST_PNG);
+  });
+
+  test("speech returns wav bytes, saves the file, and can answer as JSON", async () => {
+    const result = await call("/v1/audio/speech", { method: "POST", body: { input: "Ocean is online.", voice: "Kore" } });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.response.headers.get("content-type"), "audio/wav");
+    assert.equal(result.response.headers.get("x-ocean-model"), "ocean-voice");
+    assert.ok(result.response.headers.get("x-ocean-file-id"));
+    assert.equal(Buffer.byteLength(result.text, "binary"), TEST_WAV.length);
+    assert.equal(Buffer.from(result.text, "binary").subarray(0, 4).toString(), "RIFF");
+    const meta = await call("/v1/files/" + result.response.headers.get("x-ocean-file-id"));
+    assert.equal(meta.payload.purpose, "generated-audio");
+
+    const json = await call("/v1/audio/speech", { method: "POST", body: { input: "Hello", format: "json" } });
+    assert.equal(json.response.status, 200);
+    assert.match(json.payload.url, /\/public\/media\//);
+    const audio = await fetch(json.payload.url);
+    assert.equal(audio.status, 200);
+    assert.equal(Buffer.from(await audio.arrayBuffer()).subarray(0, 4).toString(), "RIFF");
+
+    const tooLong = await call("/v1/audio/speech", { method: "POST", body: { input: "x".repeat(4001) } });
+    assert.equal(tooLong.response.status, 400);
+  });
+
+  test("music generation returns a playable track", async () => {
+    const result = await call("/v1/audio/music", { method: "POST", body: { prompt: "a calm synth pad" } });
+    assert.equal(result.response.status, 201);
+    assert.match(result.payload.url, /\/public\/media\//);
+    const audio = await fetch(result.payload.url);
+    assert.equal(audio.status, 200);
+    assert.equal(Buffer.from(await audio.arrayBuffer()).subarray(0, 4).toString(), "RIFF");
+  });
+
+  test("music falls back to the local synth when the provider is out", async () => {
+    const result = await call("/v1/audio/music", { method: "POST", body: { prompt: "a calm ambient track for late night coding", model: "mock-quota-music" } });
+    assert.equal(result.response.status, 201);
+    assert.equal(result.payload.ocean.provider, "ocean-synth");
+    assert.equal(result.payload.ocean.fallback, true);
+    assert.ok(result.payload.ocean.seconds >= 12);
+    const audio = Buffer.from(await fetch(result.payload.url).then((response) => response.arrayBuffer()));
+    assert.equal(audio.subarray(0, 4).toString(), "RIFF");
+    assert.ok(audio.length > 100000);
+
+    const strict = await call("/v1/audio/music", { method: "POST", body: { prompt: "calm", model: "mock-quota-music", fallback: false } });
+    assert.equal(strict.response.status, 429);
+  });
+
+  test("a video job runs in the background and exposes the file", async () => {
+    const started = await call("/v1/videos/generations", { method: "POST", body: { prompt: "a red ball bouncing" } });
+    assert.equal(started.response.status, 202);
+    assert.match(started.payload.id, /^vid_/);
+    let job = started.payload;
+    for (let i = 0; i < 60 && job.status !== "completed" && job.status !== "failed"; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      job = (await call("/v1/videos/" + started.payload.id)).payload;
+    }
+    assert.equal(job.status, "completed");
+    assert.match(job.file.url, /\/public\/media\//);
+    const video = await fetch(job.file.url);
+    assert.equal(video.status, 200);
+    assert.deepEqual(Buffer.from(await video.arrayBuffer()), TEST_MP4);
+    const listed = await call("/v1/videos");
+    assert.ok(listed.payload.data.some((entry) => entry.id === started.payload.id));
+  });
+
+  test("a failed video job reports why", async () => {
+    const started = await call("/v1/videos/generations", { method: "POST", body: { prompt: "a ball", model: "mock-quota-video" } });
+    assert.equal(started.response.status, 202);
+    let job = started.payload;
+    for (let i = 0; i < 60 && job.status !== "completed" && job.status !== "failed"; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      job = (await call("/v1/videos/" + started.payload.id)).payload;
+    }
+    assert.equal(job.status, "failed");
+    assert.match(job.error.message, /quota/i);
+  });
+
+  test("a failed video render falls back to a local motion clip", async () => {
+    if (!ffmpegAvailable()) return;
+    app.config.media.videoFallback = true;
+    try {
+      const started = await call("/v1/videos/generations", { method: "POST", body: { prompt: "a red ball bouncing", model: "mock-quota-video" } });
+      assert.equal(started.response.status, 202);
+      let job = started.payload;
+      for (let i = 0; i < 60 && job.status !== "completed" && job.status !== "failed"; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        job = (await call("/v1/videos/" + started.payload.id)).payload;
+      }
+      assert.equal(job.status, "completed");
+      assert.equal(job.ocean.provider, "ocean-motion");
+      assert.equal(job.ocean.fallback, true);
+      assert.equal(job.file.mime_type, "video/mp4");
+      const video = Buffer.from(await fetch(job.file.url).then((response) => response.arrayBuffer()));
+      assert.ok(video.length > 1000);
+      assert.equal(video.subarray(4, 8).toString(), "ftyp");
+    } finally {
+      app.config.media.videoFallback = false;
+    }
+  });
+
+  test("file generation builds real PDF, DOCX and CSV files", async () => {
+    const sections = [{ heading: "Plan", body: "Ship the billing rewrite.", bullets: ["Hire", "Launch"] }];
+    const docx = await call("/v1/files/generate", { method: "POST", body: { format: "docx", title: "Quarterly Plan", sections } });
+    assert.equal(docx.response.status, 201);
+    assert.equal(docx.payload.format, "docx");
+    const docxBuffer = Buffer.from(await fetch(docx.payload.file.url).then((response) => response.arrayBuffer()));
+    assert.equal(docxBuffer.subarray(0, 2).toString(), "PK");
+    const docxParts = unzip(docxBuffer);
+    assert.ok(docxParts.has("word/document.xml"));
+    assert.match(docxParts.get("word/document.xml").toString("utf8"), /Quarterly Plan/);
+    assert.match(docxParts.get("word/document.xml").toString("utf8"), /Ship the billing rewrite/);
+
+    const pdf = await call("/v1/files/generate", { method: "POST", body: { format: "pdf", prompt: "A one page brief for a coffee startup" } });
+    assert.equal(pdf.response.status, 201);
+    const pdfBuffer = Buffer.from(await fetch(pdf.payload.file.url).then((response) => response.arrayBuffer()));
+    assert.equal(pdfBuffer.subarray(0, 8).toString(), "%PDF-1.4");
+
+    const csv = await call("/v1/files/generate", { method: "POST", body: { format: "csv", text: "name,score\nAshton,97" } });
+    assert.equal(csv.response.status, 201);
+    const csvText = await fetch(csv.payload.file.url).then((response) => response.text());
+    assert.equal(csvText, "name,score\nAshton,97");
+
+    const bad = await call("/v1/files/generate", { method: "POST", body: { format: "nope" } });
+    assert.equal(bad.response.status, 400);
+    assert.equal(bad.payload.error.code, "unsupported_format");
+  });
+
+  test("file generation from a prompt asks the chat model for content", async () => {
+    const before = openAIState.calls.length;
+    const result = await call("/v1/files/generate", { method: "POST", body: { format: "xlsx", prompt: "A three row budget" } });
+    assert.equal(result.response.status, 201);
+    assert.ok(openAIState.calls.length > before);
+    const buffer = Buffer.from(await fetch(result.payload.file.url).then((response) => response.arrayBuffer()));
+    assert.equal(buffer.subarray(0, 2).toString(), "PK");
+    assert.ok(buffer.includes(Buffer.from("xl/workbook.xml")));
+  });
+
+  test("chat points a media model at its own endpoint", async () => {
+    const result = await call("/v1/chat/completions", { method: "POST", body: { model: "ocean-image", messages: [{ role: "user", content: "draw" }] } });
+    assert.equal(result.response.status, 400);
+    assert.equal(result.payload.error.code, "wrong_endpoint");
+    assert.match(result.payload.error.message, /images\/generations/);
+  });
+
+  test("capabilities list generation and the media models", async () => {
+    const caps = await call("/v1/capabilities", { key: null });
+    assert.equal(caps.response.status, 200);
+    assert.equal(caps.payload.generation.images, true);
+    assert.ok(caps.payload.generation.documents.includes("pdf"));
+    assert.ok(caps.payload.models.includes("ocean-image"));
+    assert.equal(caps.payload.muse.enabled, true);
+    assert.ok(caps.payload.muse.actions.includes("calendar"));
+    const models = await call("/v1/models");
+    assert.ok(models.payload.data.some((model) => model.id === "ocean-video" && model.ocean.media === "video"));
+  });
+
+  test("creations are scoped to the key that made them", async () => {
+    const alice = await makeKey({ name: "alice-media" });
+    const bob = await makeKey({ name: "bob-media" });
+    const made = await call("/v1/files/generate", { method: "POST", key: alice, body: { format: "txt", text: "alice only" } });
+    assert.equal(made.response.status, 201);
+    const aliceList = await call("/v1/creations", { key: alice });
+    assert.ok(aliceList.payload.data.some((entry) => entry.id === made.payload.file.id));
+    const bobList = await call("/v1/creations", { key: bob });
+    assert.ok(!bobList.payload.data.some((entry) => entry.id === made.payload.file.id));
+  });
+
+  test("the Muse page and its shell are served", async () => {
+    const page = await call("/muse", { key: null });
+    assert.equal(page.response.status, 200);
+    assert.match(page.text, /id="thread"/);
+    assert.match(page.text, /Ocean Muse/);
+    assert.match(page.text, /\/muse\.js/);
+    for (const path of ["/muse.css", "/muse.js", "/muse.webmanifest", "/manifest.webmanifest", "/sw.js", "/icon-192.png"]) {
+      const asset = await fetch("http://127.0.0.1:" + app._port + path);
+      assert.equal(asset.status, 200, path);
+    }
+    const manifest = await fetch("http://127.0.0.1:" + app._port + "/muse.webmanifest").then((response) => response.json());
+    assert.equal(manifest.start_url, "/muse");
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.share_target.action, "/muse");
+    assert.equal(manifest.share_target.method, "GET");
+    assert.equal(manifest.share_target.params.text, "text");
+    const consoleManifest = await fetch("http://127.0.0.1:" + app._port + "/manifest.webmanifest").then((response) => response.json());
+    assert.equal(consoleManifest.start_url, "/");
+    assert.equal(consoleManifest.display, "standalone");
+  });
+
+  test("the public site names oceangm.shop for crawlers and clients", async () => {
+    const robots = await fetch("http://127.0.0.1:" + app._port + "/robots.txt");
+    assert.equal(robots.status, 200);
+    assert.match(robots.headers.get("content-type") || "", /text\/plain/);
+    assert.match(await robots.text(), /Sitemap: https:\/\/oceangm\.shop\/sitemap\.xml/);
+    const sitemap = await fetch("http://127.0.0.1:" + app._port + "/sitemap.xml");
+    assert.equal(sitemap.status, 200);
+    assert.match(sitemap.headers.get("content-type") || "", /application\/xml/);
+    const xml = await sitemap.text();
+    assert.match(xml, /<loc>https:\/\/oceangm\.shop\/<\/loc>/);
+    assert.match(xml, /https:\/\/oceangm\.shop\/muse/);
+    const home = await call("/", { key: null });
+    assert.equal(home.response.status, 200);
+    assert.match(home.text, /OceanGMAI@oceangm\.shop/);
+    assert.match(home.text, /rel="canonical" href="https:\/\/oceangm\.shop"/);
+    for (const [pathname, canonical] of [["/talk", "/talk"], ["/muse", "/muse"], ["/studio", "/studio"], ["/install", "/install"]]) {
+      const page = await call(pathname, { key: null });
+      assert.equal(page.response.status, 200, pathname);
+      assert.ok(page.text.includes(`<link rel="canonical" href="https://oceangm.shop${canonical}">`), pathname);
+    }
+  });
+
+  test("Muse turns a request into a validated phone action", async () => {
+    openAIState.musePlans.push({
+      say: "I have the message ready for Sam.",
+      actions: [
+        { type: "text", label: "Text Sam", name: "Sam", number: "+353 87 123 4567", body: "I am running ten minutes late." },
+        { type: "call", number: "not-a-phone", label: "Bad call" },
+        { type: "open", url: "javascript:alert(1)", label: "Bad link" },
+      ],
+      follow_up: "",
+      goal: null,
+    });
+    const result = await call("/v1/muse", {
+      method: "POST",
+      body: {
+        message: "Text Sam that I am running late. His number is +353 87 123 4567.",
+        history: [{ role: "user", content: "Earlier message" }],
+        device: { platform: "iPhone", locale: "en-IE", timezone: "Europe/Dublin" },
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.reply, "I have the message ready for Sam.");
+    assert.equal(result.payload.actions.length, 1);
+    assert.equal(result.payload.actions[0].type, "text");
+    assert.equal(result.payload.actions[0].number, "+353 87 123 4567");
+    assert.match(result.payload.actions[0].id, /^act_/);
+    const upstream = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1);
+    assert.ok(upstream.body.messages[0].content.includes("Ocean Muse"));
+    assert.ok(upstream.body.messages[0].content.includes("Europe/Dublin"));
+    assert.ok(upstream.body.messages.some((message) => message.content === "Earlier message"));
+    assert.equal(upstream.body.response_format.type, "json_object");
+  });
+
+  test("Muse sends the saved profile to the planner", async () => {
+    openAIState.musePlans.push({ say: "On it.", actions: [], follow_up: "" });
+    const result = await call("/v1/muse", {
+      method: "POST",
+      body: {
+        message: "Directions home.",
+        device: {
+          platform: "iPhone",
+          timezone: "Europe/Dublin",
+          profile: { name: "Ashton", home: "12 Main Street, Dublin", work: "Grand Canal Dock" },
+        },
+      },
+    });
+    assert.equal(result.response.status, 200);
+    const upstream = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1);
+    const system = upstream.body.messages[0].content;
+    assert.match(system, /Their name is Ashton\./);
+    assert.match(system, /Home is 12 Main Street, Dublin\./);
+    assert.match(system, /Work is Grand Canal Dock\./);
+  });
+
+  test("Muse validates every action and accepts a goal with steps", async () => {
+    openAIState.musePlans.push({
+      say: "Here is a plan.",
+      actions: [
+        { type: "map", destination: "Dublin Airport", mode: "walk" },
+        { type: "call", number: "+++", label: "Bad" },
+        { type: "email", to: "not-an-email", body: "x", label: "Bad email" },
+        { type: "calendar", title: "Viewing", start: "not-a-date", label: "Bad date" },
+      ],
+      goal: { title: "Get the deposit back", detail: "Keep a paper trail.", due: "2026-12-31", steps: ["Gather the paperwork", "Email the agent", "Set a deadline"] },
+    });
+    const result = await call("/v1/muse", { method: "POST", body: { message: "Plan the deposit" } });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.actions.length, 1);
+    assert.equal(result.payload.actions[0].type, "map");
+    assert.equal(result.payload.actions[0].mode, "walk");
+    assert.equal(result.payload.goal.title, "Get the deposit back");
+    assert.equal(result.payload.goal.steps.length, 3);
+    assert.equal(result.payload.goal.due, "2026-12-31T00:00:00.000Z");
+  });
+
+  test("Muse reads a photo by file id", async () => {
+    const uploaded = await upload("muse-photo.png", TEST_PNG, "image/png");
+    assert.equal(uploaded.response.status, 201);
+    openAIState.musePlans.push({ say: "I can read it.", actions: [], follow_up: "Should I read it aloud?" });
+    const result = await call("/v1/muse", {
+      method: "POST",
+      body: { message: "Read this for me.", file_id: uploaded.payload.id },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.follow_up, "Should I read it aloud?");
+    const upstream = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1);
+    const userMessage = upstream.body.messages.at(-1);
+    assert.ok(Array.isArray(userMessage.content));
+    assert.ok(userMessage.content.some((part) => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")));
+  });
+
+  test("Muse needs a key and a message", async () => {
+    const unauthorized = await call("/v1/muse", { method: "POST", key: null, body: { message: "Hello" } });
+    assert.equal(unauthorized.response.status, 401);
+    const empty = await call("/v1/muse", { method: "POST", body: { message: "   " } });
+    assert.equal(empty.response.status, 400);
+  });
+
+  test("a private image URL is refused before any fetch", async () => {
+    const privateUrl = "http://127.0.0.1:" + app._port + "/favicon.svg";
+    const result = await call("/v1/images/generations", { method: "POST", body: { prompt: "cube", image: privateUrl } });
+    assert.equal(result.response.status, 400);
+    assert.equal(result.payload.error.code, "invalid_image");
+    assert.match(result.payload.error.message, /private address|https/i);
+  });
+
+  test("the free image fallback reports its retry window", async () => {
+    openAIState.failPollinations = true;
+    try {
+      const result = await call("/v1/images/generations", {
+        method: "POST",
+        body: { prompt: "a unique lighthouse " + Date.now(), model: "mock-quota-image" },
+      });
+      assert.equal(result.response.status, 429);
+      assert.match(result.payload.error.message, /22 seconds/);
+    } finally {
+      openAIState.failPollinations = false;
+    }
+  });
+
+  test("music length reaches the local synth in stereo", async () => {
+    const result = await call("/v1/audio/music", {
+      method: "POST",
+      body: { prompt: "a calm ambient track", model: "mock-quota-music", seconds: 10 },
+    });
+    assert.equal(result.response.status, 201);
+    const audio = Buffer.from(await fetch(result.payload.url).then((response) => response.arrayBuffer()));
+    assert.equal(audio.subarray(0, 4).toString(), "RIFF");
+    const channels = audio.readUInt16LE(22);
+    const sampleRate = audio.readUInt32LE(24);
+    const dataBytes = audio.readUInt32LE(40);
+    assert.equal(channels, 2);
+    assert.equal(sampleRate, 32000);
+    const seconds = dataBytes / (sampleRate * channels * 2);
+    assert.ok(seconds >= 9.8 && seconds <= 10.2, "expected about 10 seconds, got " + seconds);
+  });
+
+  test("a missing video model also falls back to a local motion clip", async () => {
+    if (!ffmpegAvailable()) return;
+    app.config.media.videoFallback = true;
+    try {
+      const started = await call("/v1/videos/generations", {
+        method: "POST",
+        body: { prompt: "a red ball bouncing", model: "mock-missing-video" },
+      });
+      assert.equal(started.response.status, 202);
+      let job = started.payload;
+      for (let i = 0; i < 60 && job.status !== "completed" && job.status !== "failed"; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        job = (await call("/v1/videos/" + started.payload.id)).payload;
+      }
+      assert.equal(job.status, "completed");
+      assert.equal(job.ocean.provider, "ocean-motion");
+      assert.match(job.ocean.fallback_reason, /404|not found|unknown/i);
+    } finally {
+      app.config.media.videoFallback = false;
+    }
+  });
+  test("text responses compress and cache correctly", async () => {
+    const base = "http://127.0.0.1:" + app._port;
+
+    const plain = await fetch(base + "/ocean.css");
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers.get("cache-control"), "public, max-age=300, must-revalidate");
+    const etag = plain.headers.get("etag");
+    assert.ok(etag);
+
+    const revalidated = await fetch(base + "/ocean.css", { headers: { "if-none-match": etag } });
+    assert.equal(revalidated.status, 304);
+
+    const versioned = await fetch(base + "/ocean.css?v=test", { headers: { "accept-encoding": "br, gzip" } });
+    assert.equal(versioned.status, 200);
+    assert.equal(versioned.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.ok(["br", "gzip"].includes(versioned.headers.get("content-encoding")));
+    assert.equal(versioned.headers.get("vary"), "Accept-Encoding");
+    assert.match(await versioned.text(), /\.btn/);
+  });
+
+  test("API documents compress when the client accepts it", async () => {
+    const spec = await fetch("http://127.0.0.1:" + app._port + "/openapi.json", {
+      headers: { "accept-encoding": "br, gzip" },
+    });
+    assert.equal(spec.status, 200);
+    assert.ok(["br", "gzip"].includes(spec.headers.get("content-encoding")));
+    assert.equal(spec.headers.get("vary"), "Accept-Encoding");
+    const payload = await spec.json();
+    assert.match(payload.openapi, /^3\./);
+  });
+
+  test("public links use oceangm.shop, not the preview host", async () => {
+    const preview = await call("/openapi.json", {
+      headers: { "x-forwarded-host": "marilyn-acceptance-divisions-cinema.trycloudflare.com", "x-forwarded-proto": "https" },
+    });
+    assert.equal(preview.response.status, 200);
+    assert.equal(preview.payload.servers[0].url, "https://oceangm.shop");
+
+    const render = await call("/openapi.json", {
+      headers: { "x-forwarded-host": "ocean-ai.onrender.com", "x-forwarded-proto": "https" },
+    });
+    assert.equal(render.payload.servers[0].url, "https://oceangm.shop");
+  });
+
+  test("local requests keep the local origin", async () => {
+    const spec = await call("/openapi.json");
+    assert.equal(spec.response.status, 200);
+    assert.match(spec.payload.servers[0].url, /^http:\/\/127\.0\.0\.1:\d+$/);
+  });
+
+  test("the domain checker reads a parked GoDaddy zone", () => {
+    const report = assessZone({
+      domain: "oceangm.shop",
+      nameservers: ["ns29.domaincontrol.com", "ns30.domaincontrol.com"],
+      a: ["13.248.213.45", "76.223.67.189"],
+      aaaa: [],
+      www: { cname: ["oceangm.shop"], a: ["13.248.213.45", "76.223.67.189"] },
+      mx: [{ exchange: "smtp.google.com", priority: 0 }],
+      txt: ["google-site-verification=test"],
+      dmarc: [],
+      http: { status: 200, location: "", title: "", error: "" },
+    });
+    assert.equal(report.state, "parked");
+    assert.equal(report.provider, "GoDaddy");
+    assert.equal(report.hasMx, true);
+    assert.equal(report.hasSpf, false);
+    assert.ok(report.issues.some((issue) => /parking/.test(issue)));
+    assert.ok(report.issues.some((issue) => /SPF/.test(issue)));
+  });
+
+  test("the domain checker reads a Render apex as ready to verify", () => {
+    const report = assessZone({
+      domain: "oceangm.shop",
+      nameservers: ["ns29.domaincontrol.com", "ns30.domaincontrol.com"],
+      a: [RENDER_APEX_IP],
+      aaaa: [],
+      www: { cname: ["ocean-ai.onrender.com"], a: [] },
+      mx: [{ exchange: "smtp.google.com", priority: 0 }],
+      txt: ["v=spf1 include:_spf.google.com ~all"],
+      dmarc: [],
+      http: { status: 502, location: "", title: "", error: "" },
+    });
+    assert.equal(report.state, "render");
+    assert.equal(report.onRender, true);
+    assert.equal(report.hasSpf, true);
+    assert.deepEqual(report.issues, []);
+  });
+
+  test("readZone assembles records from an injected resolver", async () => {
+    const resolver = async (type, name) => {
+      if (type === "NS") return ["ns29.domaincontrol.com", "ns30.domaincontrol.com"];
+      if (type === "A" && name === "oceangm.shop") return [RENDER_APEX_IP];
+      if (type === "MX") return [{ exchange: "smtp.google.com", priority: 0 }];
+      if (type === "TXT" && name === "oceangm.shop") {
+        return [["google-site-verification=test"], ["v=spf1 include:_spf.google.com ~all"]];
+      }
+      throw Object.assign(new Error("no record"), { code: "ENODATA" });
+    };
+    const zone = await readZone("oceangm.shop", {
+      resolve: resolver,
+      fetchImpl: async () =>
+        new Response("<title>OCEAN AI</title>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    assert.equal(zone.a[0], RENDER_APEX_IP);
+    assert.deepEqual(zone.txt, ["google-site-verification=test", "v=spf1 include:_spf.google.com ~all"]);
+    assert.equal(zone.http.status, 200);
+    assert.equal(zone.http.title, "OCEAN AI");
+    assert.equal(zone.www.cname.length, 0);
+  });
+
+  test("the Render blueprint launches on the Hydrogen tier", async () => {
+    const yaml = await fsp.readFile(path.join(process.cwd(), "render.yaml"), "utf8");
+    assert.match(yaml, /key: OCEAN_DEFAULT_MODEL\s*\n\s*value: ocean-hydrogen/);
+    assert.match(yaml, /key: OCEAN_FALLBACK_MODELS\s*\n\s*value: ocean-neon,ocean-pro/);
+  });
+
+  test("every page carries the security and accessibility baseline", async () => {
+    const base = "http://127.0.0.1:" + app._port;
+    const home = await fetch(base + "/");
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get("content-security-policy"), /default-src 'self'/);
+    assert.equal(home.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.equal(home.headers.get("x-content-type-options"), "nosniff");
+    assert.match(home.headers.get("permissions-policy"), /microphone=\(self\)/);
+    assert.match(home.headers.get("referrer-policy"), /strict-origin/);
+
+    for (const pathname of ["/", "/talk", "/muse", "/install"]) {
+      const page = await fetch(base + pathname);
+      assert.equal(page.status, 200, pathname);
+      const html = await page.text();
+      assert.match(html, /<html lang="en">/, pathname + " language");
+      assert.match(html, /class="skip-link"/, pathname + " skip link");
+      assert.match(html, /ocean\.css/, pathname + " stylesheet");
+      assert.doesNotMatch(html, /jarvis\.css|fonts\.googleapis/, pathname + " legacy assets");
+    }
+  });
+
+
+  test("the Studio page is served with its own script and styles", async () => {
+    const base = "http://127.0.0.1:" + app._port;
+    const page = await fetch(base + "/studio");
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
+    const html = await page.text();
+    assert.match(html, /Ocean Studio/);
+    assert.match(html, /\/studio\.js\?v=/);
+    assert.match(html, /\/studio\.css\?v=/);
+    assert.match(html, /class="skip-link"/);
+    assert.doesNotMatch(html, /onclick=/);
+
+    const script = await fetch(base + "/studio.js");
+    assert.equal(script.status, 200);
+    assert.match(script.headers.get("content-type"), /javascript/);
+    const css = await fetch(base + "/studio.css");
+    assert.equal(css.status, 200);
+    assert.match(css.headers.get("content-type"), /text\/css/);
+  });
+
+  test("music theory spells a key and builds its diatonic chords", async () => {
+    const result = await call("/v1/music/theory", { method: "POST", body: { key: "E", mode: "minor" } });
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(result.payload.notes, ["E", "F#", "G", "A", "B", "C", "D"]);
+    assert.equal(result.payload.label, "E Natural minor (Aeolian)");
+    assert.equal(result.payload.chords[0].symbol, "Em");
+    assert.equal(result.payload.chords[1].symbol, "F#dim");
+    assert.equal(result.payload.chords[4].symbol, "Bm");
+    assert.match(result.payload.chords[0].roman, /^i$/);
+
+    const major = await call("/v1/music/theory", { method: "POST", body: { key: "F", mode: "major" } });
+    assert.deepEqual(major.payload.notes, ["F", "G", "A", "Bb", "C", "D", "E"]);
+    assert.equal(major.payload.chords[0].symbol, "F");
+    assert.equal(major.payload.chords[3].symbol, "Bb");
+
+    const sevenths = await call("/v1/music/theory", { method: "POST", body: { key: "A", mode: "minor", seventh: true } });
+    assert.equal(sevenths.payload.chords[0].symbol, "Am7");
+    assert.equal(sevenths.payload.chords[1].symbol, "Bm7b5");
+    assert.equal(sevenths.payload.chords[1].roman, "iiø7");
+    assert.equal(sevenths.payload.chords[4].symbol, "Em7");
+  });
+
+  test("music composition renders a WAV and a real MIDI file", async () => {
+    const result = await call("/v1/music/compose", {
+      method: "POST",
+      body: { prompt: "a slow cinematic rain theme", key: "E", mode: "minor", bars: 4, seconds: 8 },
+    });
+    assert.equal(result.response.status, 201);
+    const song = result.payload.composition;
+    assert.equal(song.key, "E");
+    assert.equal(song.mode, "minor");
+    assert.ok(song.sections.length >= 1);
+    assert.ok(song.sections[0].chords[0].symbol.startsWith("E"));
+    assert.ok(song.theory.length >= 3);
+    assert.ok(result.payload.audio.url.includes("/public/media/"));
+    assert.ok(result.payload.midi.url.includes("/public/media/"));
+
+    const audio = await fetch(result.payload.audio.url);
+    assert.equal(audio.status, 200);
+    assert.equal(audio.headers.get("content-type"), "audio/wav");
+    const audioBytes = Buffer.from(await audio.arrayBuffer());
+    assert.equal(audioBytes.subarray(0, 4).toString(), "RIFF");
+    assert.ok(audioBytes.length > 100000);
+
+    const midi = await fetch(result.payload.midi.url);
+    assert.equal(midi.status, 200);
+    const midiBytes = Buffer.from(await midi.arrayBuffer());
+    assert.equal(midiBytes.subarray(0, 4).toString(), "MThd");
+    assert.ok(midiBytes.length > 200);
+  });
+
+  test("the music director answers with the music system prompt", async () => {
+    const result = await call("/v1/music/ask", { method: "POST", body: { question: "Why does a ii-V-I resolve?" } });
+    assert.equal(result.response.status, 200);
+    assert.ok(result.payload.answer.length > 0);
+    const prompt = openAIState.calls.at(-1).body.messages[0].content;
+    assert.match(prompt, /music director/);
+    assert.match(prompt, /Roman numerals/);
+  });
+
+
+  test("chat accepts a music mode and injects the music director", async () => {
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-pro", music: true, messages: [{ role: "user", content: "Explain a tritone substitution." }] },
+    });
+    assert.equal(result.response.status, 200);
+    const sent = openAIState.calls.at(-1).body.messages;
+    assert.match(sent[0].content, /music director/);
+    assert.equal(JSON.stringify(openAIState.calls.at(-1).body).includes('"music":true'), false);
+  });
+  test("web search parsing keeps real results and drops sponsored redirects", () => {
+    const html = [
+      '<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fone" class=\'result-link\'>One</a>',
+      "<td class='result-snippet'>First result</td>",
+      '<a rel="nofollow" href="//duckduckgo.com/y.js?ad_provider=bing" class=\'result-link\'>Sponsored</a>',
+      '<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Ftwo" class=\'result-link\'>Two</a>',
+    ].join("");
+    const results = parseDuckDuckGoLite(html, 5);
+    assert.equal(results.length, 2);
+    assert.equal(results[0].url, "https://example.com/one");
+    assert.equal(results[1].title, "Two");
+    assert.equal(htmlToText("<script>bad()</script><p>Hello <b>world</b></p>"), "Hello world");
+  });
+
+  test("web endpoints validate their input and refuse private pages", async () => {
+    const missing = await call("/v1/web/search", { method: "POST", body: {} });
+    assert.equal(missing.response.status, 400);
+
+    const privatePage = await call("/v1/web/fetch", { method: "POST", body: { url: "http://127.0.0.1:9/secret" } });
+    assert.equal(privatePage.response.status, 400);
+    assert.match(privatePage.payload.error.message, /private/i);
+  });
+
+  test("the agent writes and runs code, then reports the real output", async () => {
+    const result = await call("/v1/agent", {
+      method: "POST",
+      body: { message: "Work out 6*7 with code.", workspace: "test-agent", max_steps: 3 },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.finish_reason, "finished");
+    assert.equal(result.payload.tool_calls, 1);
+    assert.equal(result.payload.steps[0].tool, "run_code");
+    assert.equal(result.payload.steps[0].ok, true);
+    assert.match(result.payload.steps[0].output, /"stdout":"42/);
+    assert.match(result.payload.reply, /printed 42/);
+
+    const file = await call("/v1/agent/file?workspace=test-agent&path=..%2Fconfig.json");
+    assert.equal(file.response.status, 400);
+  });
+
+  test("the stylesheet keeps dialogs hidden until opened and honors motion and contrast preferences", async () => {
+    const css = await fetch("http://127.0.0.1:" + app._port + "/ocean.css").then((response) => response.text());
+    assert.match(css, /dialog:not\(\[open\]\)[^{]*\{[^}]*display: none/);
+    assert.match(css, /prefers-reduced-motion: reduce/);
+    assert.match(css, /prefers-contrast: more/);
+    assert.match(css, /prefers-color-scheme: dark/);
+    assert.match(css, /--on-accent/);
+    assert.match(css, /min-height: var\(--tap\)/);
+  });
+
+});
+

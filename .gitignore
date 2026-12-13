@@ -1,0 +1,18 @@
+node_modules/
+data/
+.env
+*.log
+.DS_Store
+
+# local build output and screenshots
+ocean-ai.zip
+public/ocean-ai.zip
+shots/
+shot-*.png
+shot-*.jpg
+
+# credentials: the access sheet contains live API keys
+Ocean-AI-Access-Sheet.pdf
+
+# the local tunnel binary is downloaded on demand, not committed
+bin/cloudflared

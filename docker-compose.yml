@@ -1,0 +1,14 @@
+services:
+  ocean:
+    build: .
+    container_name: ocean-api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"

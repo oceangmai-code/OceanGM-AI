@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Talk to OCEAN AI out loud. A female voice, your own key, no limits.">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Ocean">
+  <title>Talk - OCEAN AI</title>
+  <link rel="canonical" href="https://oceangm.shop/talk">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/talk.css?v=20261208i">
+  <link rel="stylesheet" href="/ocean.css?v=20261208i">
+</head>
+<body>
+<a class="skip-link" href="#log">Skip to the conversation</a>
+
+<div class="talk" id="talk">
+
+  <header class="top">
+    <a class="brand" href="/" aria-label="OCEAN AI console">
+      <span class="brand-mark">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </span>
+      <span class="brand-word">OCEAN <em>AI</em></span>
+      <span class="brand-tag">voice</span>
+    </a>
+    <div class="top-right">
+      <label class="model-wrap">
+        <span class="sr-only">Model</span>
+        <select id="model" autocomplete="off">
+          <option value="ocean">ocean</option>
+          <option value="ocean-pro">ocean-pro</option>
+          <option value="ocean-neon">ocean-neon</option>
+          <option value="ocean-flash">ocean-flash</option>
+          <option value="ocean-fast">ocean-fast</option>
+          <option value="ocean-omni">ocean-omni</option>
+        </select>
+      </label>
+      <a class="icon-btn" href="/studio" aria-label="Open Ocean Studio" title="Ocean Studio">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>
+      </a>
+      <a class="icon-btn" href="/muse" aria-label="Open Ocean Muse" title="Ocean Muse">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-4 3v-3H4z"/><path d="M8 9h8M8 12h5"/></svg>
+      </a>
+      <a class="icon-btn" href="/#/create" aria-label="Create images, video and files" title="Create">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16.5l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg>
+      </a>
+      <button class="icon-btn" id="settings-btn" type="button" aria-label="Voice settings" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="stage">
+    <button class="orb-btn" id="orb-btn" type="button" aria-label="Talk to Ocean">
+      <canvas id="orb" aria-hidden="true"></canvas>
+    </button>
+    <p class="status" id="status" data-mood="idle">Tap the orb and talk</p>
+    <p class="caption" id="caption" aria-live="polite"></p>
+  </section>
+
+  <section class="log" id="log" role="log" aria-label="Conversation"></section>
+
+  <form class="composer" id="composer" autocomplete="off">
+    <div class="pending" id="pending" hidden></div>
+    <div class="composer-row">
+      <button class="attach" id="attach" type="button" aria-label="Attach photos or files" title="Attach photos, PDFs, audio, video or documents">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.9 17.7a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
+      </button>
+      <input id="file" type="file" hidden multiple accept="image/*,video/*,audio/*,application/pdf,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml,.html,.css,.js,.ts,.py,.sh,.sql,.log,.docx,.pptx,.xlsx">
+      <button class="mic" id="mic" type="button" aria-label="Start listening">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3.5"/></svg>
+      </button>
+      <input id="text" type="text" placeholder="Or type to Ocean" autocapitalize="sentences" enterkeyhint="send" aria-label="Message Ocean">
+      <button class="send" id="send" type="submit" aria-label="Send">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+  </form>
+
+</div>
+
+<div class="gate" id="gate" hidden>
+  <form class="gate-card" id="gate-form" novalidate>
+    <span class="brand-mark large">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </span>
+    <h1>One key, then you can talk.</h1>
+    <p class="gate-sub">Paste an Ocean API key. It stays in this browser and goes only to your endpoint.</p>
+    <label class="sr-only" for="gate-key">API key</label>
+    <div class="gate-row">
+      <input id="gate-key" type="password" placeholder="ocn_live_..." autocomplete="off" spellcheck="false">
+      <button class="btn primary" type="submit" id="gate-btn">Connect</button>
+    </div>
+    <p class="gate-error" id="gate-error" role="alert"></p>
+    <a class="gate-link" href="/">Open the console instead</a>
+    <p class="gate-owner">Ocean AI, owned by <strong>a.p (Ash)</strong>. <a href="https://oceangm.shop">oceangm.shop</a> · <a href="mailto:OceanGMAI@oceangm.shop">OceanGMAI@oceangm.shop</a></p>
+  </form>
+</div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-backdrop" data-close></div>
+  <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <header class="sheet-head">
+      <h2 id="sheet-title">Her voice</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <div class="field">
+        <span>Voice character</span>
+        <div class="voice-presets" role="group" aria-label="Voice character">
+          <button type="button" class="preset" data-preset="friday">F.R.I.D.A.Y.</button>
+          <button type="button" class="preset" data-preset="jarvis">J.A.R.V.I.S.</button>
+          <button type="button" class="preset" data-preset="natural">Natural</button>
+        </div>
+        <small class="preset-note">F.R.I.D.A.Y. is warm and quick. J.A.R.V.I.S. is lower and calmer.</small>
+      </div>
+      <label class="field">
+        <span>Voice</span>
+        <select id="voice"></select>
+      </label>
+      <label class="field">
+        <span>Speed <b id="rate-val">1.00</b></span>
+        <input id="rate" type="range" min="0.6" max="1.6" step="0.02" value="1">
+      </label>
+      <label class="field">
+        <span>Pitch <b id="pitch-val">1.00</b></span>
+        <input id="pitch" type="range" min="0.6" max="1.6" step="0.02" value="1">
+      </label>
+      <label class="field">
+        <span>Thinking</span>
+        <select id="intellect">
+          <option value="auto">Adaptive</option>
+          <option value="standard">Standard</option>
+          <option value="deep">Deep reasoning</option>
+          <option value="max">Maximum reasoning</option>
+        </select>
+        <small class="preset-note">Deep and Maximum take longer before she answers. Adaptive only thinks longer on hard questions.</small>
+      </label>
+      <label class="switch">
+        <span>Hands-free<small>Open the mic again when she finishes a reply</small></span>
+        <input id="handsfree" type="checkbox">
+      </label>
+      <label class="switch">
+        <span>Speak replies<small>Off means captions only</small></span>
+        <input id="speak" type="checkbox" checked>
+      </label>
+      <div class="sheet-actions">
+        <button class="btn ghost" type="button" id="test-voice">Hear her</button>
+        <button class="btn ghost" type="button" id="clear-chat">Clear chat</button>
+      </div>
+      <p class="sheet-note" id="sheet-note"></p>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script src="/talk.js?v=20261208i"></script>
+</body>
+</html>
+

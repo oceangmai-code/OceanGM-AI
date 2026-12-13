@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Ocean Studio: compose music, search the live web and run an agent that writes and executes code.">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <title>Studio - OCEAN AI</title>
+  <link rel="canonical" href="https://oceangm.shop/studio">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/ocean.css?v=20261209b">
+  <link rel="stylesheet" href="/studio.css?v=20261209c">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the studio</a>
+
+<header class="topbar studio-top">
+  <a class="brand" href="/" aria-label="OCEAN AI console">
+    <span class="brand-mark">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </span>
+    <span class="brand-word">OCEAN <em>AI</em></span>
+    <span class="brand-tag">studio</span>
+  </a>
+  <nav class="studio-tabs" role="tablist" aria-label="Studio sections">
+    <button type="button" role="tab" id="tab-music-btn" aria-controls="panel-music" aria-selected="true" data-tab="music">Music</button>
+    <button type="button" role="tab" id="tab-web-btn" aria-controls="panel-web" aria-selected="false" data-tab="web">Web</button>
+    <button type="button" role="tab" id="tab-agent-btn" aria-controls="panel-agent" aria-selected="false" data-tab="agent">Agent</button>
+  </nav>
+  <div class="topbar-right">
+    <span class="conn" id="conn"><span class="conn-dot" aria-hidden="true"></span><span id="conn-label">Checking</span></span>
+    <button class="btn ghost sm" id="key-btn" type="button">Key</button>
+  </div>
+</header>
+
+<main class="wrap" id="main">
+  <section class="studio-panel" id="panel-music" role="tabpanel" aria-labelledby="tab-music-btn">
+    <div class="hero studio-hero">
+      <p class="eyebrow">Ocean Studio</p>
+      <h1>Compose with the whole grammar of music.</h1>
+      <p class="hero-copy">Pick a key and a mood, or just describe the track. Ocean writes the harmony, the bass, the melody and the groove, explains every choice, and renders it to audio and MIDI. No key, no bill, no upload.</p>
+    </div>
+
+    <div class="studio-grid">
+      <form class="card" id="compose-form">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">New composition</h2>
+            <p class="card-sub">Thirty seconds of real arrangement, not a loop.</p>
+          </div>
+        </div>
+        <label class="field">
+          <span>Describe the track</span>
+          <textarea id="c-prompt" rows="3" maxlength="2000" placeholder="A warm lofi beat for studying in the rain, E minor, 82 BPM">A warm lofi beat for studying in the rain, E minor, 82 BPM</textarea>
+        </label>
+        <div class="studio-row three">
+          <label class="field"><span>Key</span><select id="c-key"></select></label>
+          <label class="field"><span>Mode</span><select id="c-mode"></select></label>
+          <label class="field"><span>Genre</span><select id="c-genre"></select></label>
+        </div>
+        <div class="studio-row three">
+          <label class="field"><span>BPM</span><input id="c-bpm" type="number" min="40" max="220" value="82" inputmode="numeric"></label>
+          <label class="field"><span>Bars</span><select id="c-bars"><option>8</option><option>16</option><option selected>24</option><option>32</option><option>42</option></select></label>
+          <label class="field"><span>Seconds</span><input id="c-seconds" type="number" min="8" max="120" value="30" inputmode="numeric"></label>
+        </div>
+        <button class="btn primary full" id="compose-btn" type="submit">Compose the track</button>
+        <p class="studio-note">Audio is rendered on your server by Ocean's own composer. Nothing is sent to a music service.</p>
+      </form>
+
+      <section class="card theory-card" aria-labelledby="theory-title">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="theory-title">Theory lab</h2>
+            <p class="card-sub">Every chord in the key, spelled correctly.</p>
+          </div>
+        </div>
+        <div class="studio-row two">
+          <label class="field"><span>Key</span><select id="t-key"></select></label>
+          <label class="field"><span>Mode</span><select id="t-mode"></select></label>
+        </div>
+        <div class="theory-result" id="theory-result" aria-live="polite">
+          <p class="muted">Choose a key and mode.</p>
+        </div>
+      </section>
+    </div>
+
+    <section class="composition" id="composition" hidden aria-live="polite"></section>
+
+    <section class="card ask-card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Ask the music director</h2>
+          <p class="card-sub">Theory, arrangement, mixing, songwriting, any genre.</p>
+        </div>
+      </div>
+      <form class="ask-form" id="music-ask-form">
+        <label class="field grow"><span>Your question</span><input id="music-question" type="text" maxlength="2000" placeholder="Why does a ii–V–I feel like a resolution?"></label>
+        <button class="btn primary" type="submit">Ask</button>
+      </form>
+      <div class="answer" id="music-answer" hidden></div>
+    </section>
+  </section>
+
+  <section class="studio-panel" id="panel-web" role="tabpanel" aria-labelledby="tab-web-btn" hidden>
+    <div class="hero studio-hero">
+      <p class="eyebrow">Live web</p>
+      <h1>Ocean reads the internet, then tells you what matters.</h1>
+      <p class="hero-copy">Keyless search, page reading and citation. Ask a question with the web switched on and Ocean fetches the sources before answering. Nothing is stored on a search provider's account.</p>
+    </div>
+
+    <form class="search-bar card" id="web-form">
+      <label class="field grow"><span>Search the web</span><input id="web-query" type="search" maxlength="500" placeholder="What changed in the new EU AI Act?"></label>
+      <button class="btn primary" type="submit">Search</button>
+    </form>
+
+    <div class="web-layout">
+      <section class="card web-results-card">
+        <div class="card-head">
+          <div><h2 class="card-title">Results</h2><p class="card-sub" id="web-source">No search yet.</p></div>
+        </div>
+        <div id="web-results" class="result-list"><p class="muted">Search for something. Results open here, not in a new tab.</p></div>
+      </section>
+
+      <section class="card web-reader-card">
+        <div class="card-head">
+          <div><h2 class="card-title">Reader</h2><p class="card-sub" id="reader-sub">Pick Read on a result.</p></div>
+        </div>
+        <article id="web-reader" class="page-reader"><p class="muted">The page text appears here as plain text, with scripts and tracking removed.</p></article>
+      </section>
+    </div>
+
+    <section class="card ask-card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">Ask with the web on</h2>
+          <p class="card-sub">Search, read the top page, answer with citations.</p>
+        </div>
+      </div>
+      <form class="ask-form" id="web-ask-form">
+        <label class="field grow"><span>Your question</span><input id="web-question" type="text" maxlength="2000" placeholder="Compare the two best options and cite the sources."></label>
+        <button class="btn primary" type="submit">Research</button>
+      </form>
+      <div class="answer" id="web-answer" hidden></div>
+    </section>
+  </section>
+
+  <section class="studio-panel" id="panel-agent" role="tabpanel" aria-labelledby="tab-agent-btn" hidden>
+    <div class="hero studio-hero">
+      <p class="eyebrow">Ocean Agent</p>
+      <h1>A task, not a prompt. Ocean writes the code and runs it.</h1>
+      <p class="hero-copy">The agent has six tools: live web search, page reading, read and write files, list its workspace, and run Node, Python or Bash. It works in steps, reads the real output, fixes what failed, and leaves every file on your server.</p>
+    </div>
+
+    <form class="card" id="agent-form">
+      <label class="field">
+        <span>The task</span>
+        <textarea id="agent-task" rows="4" maxlength="12000" placeholder="Build a script that downloads the Hacker News front page, extracts the top ten stories and writes them to stories.csv."></textarea>
+      </label>
+      <div class="studio-row two">
+        <label class="field"><span>Workspace</span><input id="agent-workspace" type="text" maxlength="40" placeholder="my-project"></label>
+        <label class="field"><span>Step limit</span><select id="agent-steps"><option>4</option><option selected>6</option><option>8</option><option>10</option></select></label>
+      </div>
+      <button class="btn primary full" id="agent-btn" type="submit">Run the agent</button>
+      <p class="studio-note">Code runs on this server with a 20 second limit per run. Files live under data/agents and are only readable by this key.</p>
+    </form>
+
+    <section class="agent-run" id="agent-run" hidden aria-live="polite">
+      <div class="agent-head">
+        <div><h2 id="agent-title">Working</h2><p class="muted" id="agent-status">Starting</p></div>
+        <button class="btn ghost sm" id="agent-copy" type="button">Copy reply</button>
+      </div>
+      <div class="steps" id="agent-steps-list"></div>
+      <div class="agent-reply card" id="agent-reply" hidden></div>
+      <div class="card agent-files" id="agent-files" hidden></div>
+    </section>
+  </section>
+</main>
+
+<dialog class="sheet" id="key-dialog">
+  <form method="dialog" class="sheet-panel" id="key-form">
+    <div class="sheet-head"><h2>Ocean key</h2><p>Paste an Ocean API key or use an access link.</p></div>
+    <div class="sheet-body">
+      <label class="field"><span>API key</span><input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="ocn_live_..."></label>
+      <div class="sheet-actions">
+        <button class="btn primary" id="key-save" type="submit">Save key</button>
+        <button class="btn ghost" type="button" id="key-cancel">Cancel</button>
+      </div>
+      <p class="sheet-note">Your key stays in this browser. It is only sent to this Ocean server.</p>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/studio.js?v=20261209c"></script>
+</body>
+</html>

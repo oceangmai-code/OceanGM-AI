@@ -1,0 +1,2671 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+// The address every sample, copy button and docs snippet shows.
+const PUBLIC_ORIGIN = "https://oceangm.shop";
+const STORAGE_KEY = "ocean.api.key";
+const LEGACY_STORAGE_KEY = "friday.api.key";
+const MAX_ATTACHMENTS = 6;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+const ATTACH_ACCEPT = "image/*,video/*,audio/*,application/pdf,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml,.html,.css,.js,.ts,.tsx,.py,.sh,.sql,.log,.docx,.pptx,.xlsx";
+const SEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>';
+
+const ACCESS_LEVELS = [
+  { id: "admin", label: "Admin" },
+  { id: "member", label: "Member" },
+  { id: "tester", label: "Data tester" },
+];
+
+// Console views each access level may open. The server enforces the same
+// split on its routes; this only decides what the console draws.
+const VIEWS_BY_LEVEL = {
+  admin: ["overview", "playground", "create", "data", "docs", "keys", "settings"],
+  member: ["overview", "playground", "create", "docs"],
+  tester: ["overview", "playground", "create", "data", "docs"],
+};
+
+const state = {
+  key: "",
+  me: null,
+  status: null,
+  view: "overview",
+  overview: null,
+  models: [],
+  keys: [],
+  settings: null,
+  chat: [],
+  attachments: [],
+  chatModel: (() => { try { return localStorage.getItem("ocean.play.model") || "ocean"; } catch { return "ocean"; } })(),
+  chatIntellect: (() => { try { return localStorage.getItem("ocean.play.intellect") || "auto"; } catch { return "auto"; } })(),
+  chatTemp: 0.7,
+  chatSystem: "You are Ocean, a sharp, direct assistant. Answer the question in the first sentence. No filler. Be warm but concise.",
+  toolsDemo: true,
+  busy: false,
+  lastRequest: null,
+  lastResponse: null,
+  inspectorTab: "request",
+  docsTab: "curl",
+  viewAs: "member",
+  createKind: "image",
+  createBusy: false,
+  creations: [],
+  createResult: null,
+  videoTimer: null,
+  sessions: [],
+  contractChecks: null,
+  contractRunning: false,
+  toastTimer: null,
+  abort: null,
+};
+
+const TITLES = {
+  overview: ["Overview", "Everything at a glance."],
+  playground: ["Playground", "Talk to your endpoint. Watch the wire."],
+  create: ["Create", "Images, video, voice, music and real files."],
+  data: ["Data", "Contract checks and the request trail."],
+  keys: ["Access", "Three levels: admin, member and data tester."],
+  docs: ["Docs", "Everything you need to wire it up."],
+  settings: ["Settings", "Providers, routing and limits."],
+};
+
+class ApiError extends Error {
+  constructor(message, status, payload) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+document.addEventListener("DOMContentLoaded", boot);
+
+function boot() {
+  wireGlobal();
+  const params = new URLSearchParams(location.search);
+  const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const linkToken = params.get("session") || params.get("access") || hash.get("session");
+  if (linkToken) {
+    localStorage.setItem(STORAGE_KEY, linkToken);
+    params.delete("session");
+    params.delete("access");
+    const query = params.toString();
+    const keepHash = location.hash.startsWith("#/") ? location.hash : "";
+    history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + keepHash);
+  }
+  const hashKey = hash.get("key");
+  const stored = linkToken || hashKey || localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || "";
+  if (hashKey) history.replaceState(null, "", location.pathname);
+  loadStatus();
+  if (stored) {
+    authenticate(stored, true);
+  } else {
+    showLogin();
+  }
+}
+
+function wireGlobal() {
+  $("#login-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const key = $("#login-key").value.trim();
+    if (!key) return;
+    authenticate(key, false);
+  });
+  $("#logout")?.addEventListener("click", () => {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    state.key = "";
+    state.me = null;
+    state.overview = null;
+    state.keys = [];
+    state.settings = null;
+    showLogin();
+  });
+  $$("#rail-nav [data-view], #tabbar [data-view]").forEach((button) => {
+    button.addEventListener("click", () => setView(button.dataset.view));
+  });
+  $("#tab-more")?.addEventListener("click", openMoreSheet);
+  $$("#more-sheet [data-more-close]").forEach((element) => element.addEventListener("click", closeMoreSheet));
+  buildMoreSheet();
+  wireScrollHeader();
+  $("#endpoint-copy")?.addEventListener("click", () => {
+    copyText(PUBLIC_ORIGIN + "/v1");
+    toast("Base URL copied");
+  });
+  $("#modal-close")?.addEventListener("click", closeModal);
+  $$("#modal [data-close]").forEach((element) => element.addEventListener("click", closeModal));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("#modal").hidden) closeModal();
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      setView("playground");
+      setTimeout(() => $("#chat-input")?.focus(), 40);
+    }
+  });
+  document.addEventListener("click", (event) => {
+    const copy = event.target.closest("[data-copy]");
+    if (copy) {
+      const target = copy.dataset.copy;
+      const text = target ? (document.querySelector(target)?.textContent || "") : copy.dataset.copyText || "";
+      if (text) {
+        copyText(text);
+        toast("Copied");
+      }
+    }
+  });
+  window.addEventListener("hashchange", () => {
+    const view = location.hash.replace(/^#\/?/, "") || "overview";
+    if (view !== state.view) setView(view, { skipHash: true });
+  });
+}
+
+// ---------------- status & auth ----------------
+
+async function loadStatus() {
+  try {
+    const status = await fetch("/public/status").then((response) => response.json());
+    state.status = status;
+    const configured = Object.entries(status.providers || {})
+      .filter(([, provider]) => provider.configured)
+      .map(([id]) => providerName(id));
+    const loginStatus = $("#login-status");
+    if (loginStatus) {
+      loginStatus.innerHTML = configured.length
+        ? '<span class="dot ok"></span>' + escapeHtml(configured.join(" + ") + " connected")
+        : '<span class="dot bad"></span>No upstream configured yet';
+    }
+    const version = $("#aside-version");
+    if (version) version.textContent = "v" + status.version;
+    const railDot = $("#rail-dot");
+    const railText = $("#rail-status-text");
+    if (railDot) railDot.className = "dot " + (configured.length ? "ok" : "bad");
+    if (railText) railText.textContent = configured.length ? "Endpoint live" : "No upstream";
+  } catch {
+    const loginStatus = $("#login-status");
+    if (loginStatus) loginStatus.innerHTML = '<span class="dot bad"></span>Endpoint unreachable';
+  }
+}
+
+async function authenticate(key, silent) {
+  const errorElement = $("#login-error");
+  if (errorElement) errorElement.textContent = "";
+  try {
+    const me = await api("/v1/me", { key });
+    state.key = key;
+    state.me = me;
+    localStorage.setItem(STORAGE_KEY, key);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    showShell();
+    await loadModels();
+    const hashView = location.hash.replace(/^#\/?/, "");
+    setView(TITLES[hashView] ? hashView : "overview", { skipHash: false });
+  } catch (error) {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    state.key = "";
+    state.me = null;
+    if (!silent && errorElement) errorElement.textContent = error.message;
+    showLogin();
+  }
+}
+
+function showLogin() {
+  $("#boot").hidden = true;
+  $("#shell").hidden = true;
+  $("#login").hidden = false;
+  setTimeout(() => $("#login-key")?.focus(), 60);
+}
+
+function showShell() {
+  $("#boot").hidden = true;
+  $("#login").hidden = true;
+  $("#shell").hidden = false;
+  const actual = state.me?.role || (state.me?.admin ? "admin" : "member");
+  state.viewAs = VIEWS_BY_LEVEL[actual] ? actual : "member";
+  renderAccessSwitch();
+  applyAccessVisibility();
+  const railKey = $("#rail-key");
+  if (railKey) {
+    const label = state.me?.session?.name || state.me?.key?.name || "";
+    railKey.textContent = (state.me?.key?.prefix || "") + " · " + label;
+  }
+  const endpointUrl = $("#endpoint-url");
+  if (endpointUrl) endpointUrl.textContent = PUBLIC_ORIGIN.replace(/^https?:\/\//, "") + "/v1";
+}
+
+function renderAccessSwitch() {
+  const host = $("#access-switch");
+  if (!host) return;
+  const actual = state.me?.role || "member";
+  if (actual !== "admin") {
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML =
+    '<span class="access-label">View as</span>' +
+    ACCESS_LEVELS.map((level) =>
+      '<button type="button" class="access-btn ' + (state.viewAs === level.id ? "active" : "") +
+      '" data-view-as="' + level.id + '" aria-pressed="' + (state.viewAs === level.id) + '">' +
+      escapeHtml(level.label) + "</button>"
+    ).join("");
+  $$("[data-view-as]", host).forEach((button) => {
+    button.addEventListener("click", () => switchAccess(button.dataset.viewAs));
+  });
+}
+
+function switchAccess(level) {
+  if (!VIEWS_BY_LEVEL[level]) return;
+  state.viewAs = level;
+  renderAccessSwitch();
+  applyAccessVisibility();
+  setView(VIEWS_BY_LEVEL[level].includes(state.view) ? state.view : "overview", { skipHash: true });
+}
+
+function applyAccessVisibility() {
+  const views = VIEWS_BY_LEVEL[state.viewAs] || VIEWS_BY_LEVEL.member;
+  $$("#rail-nav [data-view], #tabbar [data-view]").forEach((element) => {
+    element.classList.toggle("hidden", !views.includes(element.dataset.view));
+  });
+  const moreButton = $("#tab-more");
+  if (moreButton) {
+    moreButton.hidden = !$$("#tabbar [data-secondary]").some((element) => !element.classList.contains("hidden"));
+  }
+}
+
+// ---------------- routing ----------------
+
+function setView(view, { skipHash = false } = {}) {
+  const allowed = VIEWS_BY_LEVEL[state.viewAs] || VIEWS_BY_LEVEL.member;
+  if (!TITLES[view]) view = "overview";
+  if (!allowed.includes(view)) view = "overview";
+  state.view = view;
+  if (!skipHash && location.hash !== "#/" + view) {
+    history.replaceState(null, "", "#/" + view);
+  }
+  $("#page-title").textContent = TITLES[view][0];
+  $("#page-sub").textContent = TITLES[view][1];
+  $$("#rail-nav [data-view], #tabbar [data-view]").forEach((button) => {
+    const current = button.dataset.view === view;
+    button.classList.toggle("active", current);
+    if (current) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  const container = $("#view");
+  container.innerHTML = "";
+  if (view === "overview") renderOverview();
+  if (view === "playground") renderPlayground();
+  if (view === "create") renderCreate();
+  if (view === "data") renderDataView();
+  if (view === "keys") renderKeysView();
+  if (view === "docs") renderDocs();
+  if (view === "settings") renderSettingsView();
+  container.scrollTop = 0;
+}
+
+// ---------------- overview ----------------
+
+async function renderOverview() {
+  if (state.viewAs === "admin") return renderAdminOverview();
+  if (state.viewAs === "tester") return renderTesterOverview();
+  return renderMemberOverview();
+}
+
+async function renderAdminOverview() {
+  const container = $("#view");
+  container.innerHTML = '<div class="empty">Loading the endpoint…</div>';
+  try {
+    const data = await api("/admin/overview");
+    state.overview = data;
+    const totals = data.usage?.totals || { requests: 0, tokens: 0, costUsd: 0 };
+    const today = data.today || { requests: 0, tokens: 0, costUsd: 0 };
+    const cache = data.cache || { hits: 0, misses: 0 };
+    const hitRate = cache.hits + cache.misses > 0 ? Math.round((cache.hits / (cache.hits + cache.misses)) * 100) : 0;
+    const providers = data.providers || [];
+    const series = data.usage?.series || [];
+    const mix = data.usage?.model_mix || [];
+    const recent = data.recent || [];
+    const baseUrl = PUBLIC_ORIGIN + "/v1";
+    const gemini = providers.find((provider) => provider.id === "gemini");
+
+    container.innerHTML = `
+      <section class="hero">
+        <div>
+          <span class="eyebrow">Live endpoint</span>
+          <h2>One key. Every Gemini 4 model.</h2>
+          <p>Your API is serving on <span class="mono">${escapeHtml(baseUrl)}</span>. Point any OpenAI client at this URL and go. ${gemini?.configured ? "Gemini 4 Carbon is connected directly." : "Add your own Gemini key and ocean-pro runs Gemini 4 Carbon directly; until then the relay serves the same API through the models your account already has."}</p>
+          <div class="hero-actions">
+            <button class="btn primary" id="go-play">Open playground</button>
+            <button class="btn ghost" id="go-create">Create an image, video or file</button>
+            <a class="btn ghost" href="/muse">Open Ocean Muse</a>
+            <button class="btn ghost" id="copy-curl">Copy cURL</button>
+            <a class="btn ghost" href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI</a>
+          </div>
+        </div>
+        <div class="hero-code">
+          <div class="hero-code-head"><span>POST /v1/chat/completions</span><span class="badge ok">200</span></div>
+          <pre><code>export OCEAN_BASE="${PUBLIC_ORIGIN}/v1"
+curl $OCEAN_BASE/chat/completions \\
+  -H "Authorization: Bearer $OCEAN_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "ocean",
+    "messages": [
+      { "role": "user",
+        "content": "Hello, Ocean." }
+    ]
+  }'</code></pre>
+        </div>
+      </section>
+
+      <section class="muse-banner">
+        <div class="muse-banner-mark">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".35"/><path d="M24 7a17 17 0 0 1 14.7 8.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="24" cy="24" r="4.5" fill="currentColor"/><path d="M24 24l8-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </div>
+        <div class="muse-banner-copy">
+          <span class="eyebrow">Ocean Muse · phone agent</span>
+          <h3>She makes the call, the message, the directions.</h3>
+          <p>Open Muse on your phone, ask in your own words, and tap once to hand the prepared action to Phone, Messages, Mail, Maps or Calendar. Voice, photo reading and goals are built in.</p>
+        </div>
+        <a class="btn primary" href="/muse">Open Muse</a>
+      </section>
+
+      ${gemini?.configured ? "" : `<div class="notice"><span class="dot wait"></span><div><strong>Gemini direct is not connected.</strong> Paste a Google AI Studio key in Settings and ocean-pro will pin to Gemini 4 Carbon with no relay in the middle.</div><button class="btn sm" id="connect-gemini">Connect Gemini</button></div>`}
+
+      <div class="stat-grid">
+        <div class="stat"><div class="stat-label">Requests · 14 days</div><div class="stat-value">${num(totals.requests)}</div><div class="stat-foot"><strong>${num(today.requests)}</strong> today</div></div>
+        <div class="stat"><div class="stat-label">Tokens · 14 days</div><div class="stat-value">${compact(totals.tokens)}</div><div class="stat-foot">${compact(today.tokens)} today</div></div>
+        <div class="stat"><div class="stat-label">Est. direct spend</div><div class="stat-value">${money(totals.costUsd)}</div><div class="stat-foot">Direct Gemini calls only</div></div>
+        <div class="stat"><div class="stat-label">Cache hit rate</div><div class="stat-value">${hitRate}<small>%</small></div><div class="stat-foot">${num(cache.entries)} entries · temp 0 only</div></div>
+      </div>
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Requests</h2><p class="card-sub">Last 14 days, counted at this endpoint.</p></div><span class="badge neutral">14d</span></div>
+          ${barChart(series)}
+          <div class="chart-legend"><span><span class="swatch"></span>Requests per day</span><span class="mono">peak ${num(Math.max(0, ...series.map((day) => day.requests)))}</span></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Model mix</h2><p class="card-sub">What your keys are actually calling.</p></div></div>
+          ${mix.length ? mix.map((model) => `
+            <div class="mix-row"><div><div class="name">${escapeHtml(model.model || "unknown")}</div><div class="mix-bar"><span style="width:${Math.max(3, Math.round((model.requests / Math.max(1, mix[0].requests)) * 100))}%"></span></div></div><span class="count">${num(model.requests)}</span></div>
+          `).join("") : '<div class="empty">No calls yet. Open the playground.</div>'}
+        </section>
+      </div>
+
+      <div class="grid-2 mt-16">
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Providers</h2><p class="card-sub">Where the intelligence comes from.</p></div><button class="btn sm ghost" id="go-settings">Manage</button></div>
+          ${providers.map((provider) => `
+            <div class="check-row">
+              <div><div class="cell-strong">${escapeHtml(provider.label || providerName(provider.id))}</div><div class="tiny muted">${escapeHtml(provider.base_url || "")} · ${num(provider.models || 0)} models</div></div>
+              <span class="badge ${provider.configured ? "ok" : "err"}">${provider.configured ? "Connected" : "No key"}</span>
+            </div>
+          `).join("")}
+        </section>
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Recent requests</h2><p class="card-sub">Metadata only. Prompt text is never stored by default.</p></div><span class="badge neutral">live</span></div>
+          ${recentTable(recent)}
+        </section>
+      </div>
+    `;
+
+    $("#go-play")?.addEventListener("click", () => setView("playground"));
+    $("#go-create")?.addEventListener("click", () => setView("create"));
+    $("#go-settings")?.addEventListener("click", () => setView("settings"));
+    $("#connect-gemini")?.addEventListener("click", () => {
+      setView("settings");
+      setTimeout(() => {
+        const input = document.querySelector('[data-provider="gemini"] [data-provider-key]');
+        input?.scrollIntoView({ block: "center", behavior: "smooth" });
+        input?.focus();
+      }, 120);
+    });
+    $("#copy-curl")?.addEventListener("click", () => {
+      copyText(`curl ${baseUrl}/chat/completions \\
+  -H "Authorization: Bearer $OCEAN_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"ocean","messages":[{"role":"user","content":"Hello, Ocean."}]}'`);
+      toast("cURL copied");
+    });
+  } catch (error) {
+    container.innerHTML = `<div class="card"><h2 class="card-title">Could not load the overview</h2><p class="muted">${escapeHtml(error.message)}</p><button class="btn mt-16" id="retry-overview">Retry</button></div>`;
+    $("#retry-overview")?.addEventListener("click", renderOverview);
+  }
+}
+
+async function renderMemberOverview() {
+  const container = $("#view");
+  container.innerHTML = '<div class="empty">Loading your usage…</div>';
+  try {
+    const [me, usage] = await Promise.all([api("/v1/me"), api("/v1/usage?days=14")]);
+    const totals = usage.totals || { requests: 0, tokens: 0, costUsd: 0 };
+    const today = me.today || { requests: 0, tokens: 0, costUsd: 0 };
+    const limits = me.limits || {};
+    container.innerHTML = `
+      <section class="hero">
+        <div>
+          <span class="eyebrow">Member key</span>
+          <h2>You are on the endpoint.</h2>
+          <p><strong>${escapeHtml(me.key.name)}</strong> can call the models its owner allows, with its own rate limit and daily caps. Keys, providers and access links belong to the admin.</p>
+          <div class="hero-actions"><button class="btn primary" id="go-play">Open playground</button><button class="btn ghost" id="go-create">Create something</button><a class="btn ghost" href="/muse">Open Ocean Muse</a></div>
+        </div>
+        <div class="hero-code">
+          <div class="hero-code-head"><span>YOUR KEY</span><span class="badge neutral">member</span></div>
+          <pre><code>Authorization: Bearer ${escapeHtml(me.key.prefix)}...
+Base URL: ${escapeHtml(PUBLIC_ORIGIN)}/v1
+Requests/min: ${num(limits.rpm || 60)}
+Daily requests: ${limits.dailyRequests == null ? "unlimited" : num(limits.dailyRequests)}
+Daily tokens: ${limits.dailyTokens == null ? "unlimited" : compact(limits.dailyTokens)}</code></pre>
+        </div>
+      </section>
+      <section class="muse-banner">
+        <div class="muse-banner-mark">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".35"/><path d="M24 7a17 17 0 0 1 14.7 8.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="24" cy="24" r="4.5" fill="currentColor"/><path d="M24 24l8-8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </div>
+        <div class="muse-banner-copy">
+          <span class="eyebrow">Ocean Muse · phone agent</span>
+          <h3>She makes the call, the message, the directions.</h3>
+          <p>Ask in your own words and tap once to hand the prepared action to Phone, Messages, Mail, Maps or Calendar. Voice, photo reading and goals are built in.</p>
+        </div>
+        <a class="btn primary" href="/muse">Open Muse</a>
+      </section>
+      <div class="stat-grid">
+        <div class="stat"><div class="stat-label">Requests · 14 days</div><div class="stat-value">${num(totals.requests)}</div><div class="stat-foot"><strong>${num(today.requests)}</strong> today</div></div>
+        <div class="stat"><div class="stat-label">Tokens · 14 days</div><div class="stat-value">${compact(totals.tokens)}</div><div class="stat-foot">${compact(today.tokens)} today</div></div>
+        <div class="stat"><div class="stat-label">Est. direct spend</div><div class="stat-value">${money(totals.costUsd)}</div><div class="stat-foot">Direct Gemini calls only</div></div>
+        <div class="stat"><div class="stat-label">Access level</div><div class="stat-value">${escapeHtml(roleLabel(state.viewAs))}</div><div class="stat-foot">Ask the owner to raise it</div></div>
+      </div>
+      <div class="card"><div class="card-head"><div><h2 class="card-title">Need more?</h2><p class="card-sub">The owner can raise your per-minute limit, daily caps or model access.</p></div></div><p class="tiny muted">Every request is metered against this key. Revocation takes effect on the next request.</p></div>
+    `;
+    $("#go-play")?.addEventListener("click", () => setView("playground"));
+    $("#go-create")?.addEventListener("click", () => setView("create"));
+  } catch (error) {
+    container.innerHTML = `<div class="card"><h2 class="card-title">Could not load your usage</h2><p class="muted">${escapeHtml(error.message)}</p></div>`;
+  }
+}
+
+async function renderTesterOverview() {
+  const container = $("#view");
+  container.innerHTML = '<div class="empty">Loading your test bench…</div>';
+  try {
+    const [me, usage] = await Promise.all([api("/v1/me"), api("/v1/usage?days=14")]);
+    const totals = usage.totals || { requests: 0, tokens: 0, costUsd: 0 };
+    const today = me.today || { requests: 0, tokens: 0, costUsd: 0 };
+    const limits = me.limits || {};
+    container.innerHTML =
+      '<section class="hero"><div>' +
+        '<span class="eyebrow">Data tester key</span>' +
+        '<h2>Check the data, not the paperwork.</h2>' +
+        '<p><strong>' + escapeHtml(me.key.name) + '</strong> can call every model its owner allows and read its own request log. Contract tests, sample payloads and the raw request trail live on the Data tab.</p>' +
+        '<div class="hero-actions"><button class="btn primary" id="go-data">Open the data bench</button><button class="btn ghost" id="go-play">Open playground</button><button class="btn ghost" id="go-create">Create something</button></div>' +
+      '</div><div class="hero-code">' +
+        '<div class="hero-code-head"><span>YOUR KEY</span><span class="badge tester">data tester</span></div>' +
+        '<pre><code>Authorization: Bearer ' + escapeHtml(me.key.prefix) + '...\nBase URL: ' + escapeHtml(PUBLIC_ORIGIN) + '/v1\nRequests/min: ' + num(limits.rpm || 120) + '\nDaily requests: ' + (limits.dailyRequests == null ? "unlimited" : num(limits.dailyRequests)) + '\nDaily tokens: ' + (limits.dailyTokens == null ? "unlimited" : compact(limits.dailyTokens)) + '</code></pre>' +
+      '</div></section>' +
+      '<div class="stat-grid">' +
+        statCard("Requests · 14 days", num(totals.requests), num(today.requests) + " today") +
+        statCard("Tokens · 14 days", compact(totals.tokens), compact(today.tokens) + " today") +
+        statCard("Requests today", num(today.requests), limits.dailyRequests == null ? "no daily cap" : "of " + num(limits.dailyRequests)) +
+        statCard("Access level", "Data tester", "Own request log · contract tests") +
+      '</div>' +
+      '<div class="grid-2 mt-16">' +
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">What this level unlocks</h2><p class="card-sub">Enough to prove the API, not enough to break it.</p></div></div>' +
+          '<div class="check-row"><span>Call every model the owner allows</span><span class="badge ok">yes</span></div>' +
+          '<div class="check-row"><span>Read your own request log</span><span class="badge ok">yes</span></div>' +
+          '<div class="check-row"><span>Run contract tests against the endpoint</span><span class="badge ok">yes</span></div>' +
+          '<div class="check-row"><span>Manage keys, providers or access links</span><span class="badge err">no</span></div>' +
+        '</section>' +
+        '<section class="card"><div class="card-head"><div><h2 class="card-title">Start here</h2><p class="card-sub">The fastest path to a real answer.</p></div></div>' +
+          '<p class="tiny muted">Run the contract suite first. It checks health, auth, the model catalog, a live chat call and the request log in one pass, then leaves the evidence in your request trail.</p>' +
+          '<div class="btnrow"><button class="btn primary" id="run-contract-quick">Run contract tests</button><a class="btn ghost" href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI</a></div>' +
+        '</section>' +
+      '</div>';
+    $("#go-data")?.addEventListener("click", () => setView("data"));
+    $("#go-play")?.addEventListener("click", () => setView("playground"));
+    $("#go-create")?.addEventListener("click", () => setView("create"));
+    $("#run-contract-quick")?.addEventListener("click", () => { setView("data"); setTimeout(runContractTests, 60); });
+  } catch (error) {
+    container.innerHTML = '<div class="card"><h2 class="card-title">Could not load your test bench</h2><p class="muted">' + escapeHtml(error.message) + '</p></div>';
+  }
+}
+
+function statCard(label, value, foot) {
+  return '<div class="stat"><div class="stat-label">' + escapeHtml(label) + '</div><div class="stat-value">' + value + '</div><div class="stat-foot">' + foot + '</div></div>';
+}
+
+const CONTRACT_CHECKS = [
+  { id: "health", label: "Health endpoint", method: "GET", path: "/healthz", detail: "200 with ok: true",
+    verify: (status, body) => status === 200 && body?.ok === true },
+  { id: "models", label: "Model catalog", method: "GET", path: "/v1/models", detail: "Lists at least one model",
+    verify: (status, body) => status === 200 && Array.isArray(body?.data) && body.data.length > 0 },
+  { id: "me", label: "Key identity", method: "GET", path: "/v1/me", detail: "Returns the role and limits",
+    verify: (status, body) => status === 200 && Boolean(body?.key?.role) },
+  { id: "chat", label: "Chat completion", method: "POST", path: "/v1/chat/completions", detail: "200 with choices[0].message.content",
+    body: () => ({ model: state.chatModel || "ocean", messages: [{ role: "user", content: "Reply with the single word OK." }], max_tokens: 8, temperature: 0 }),
+    verify: (status, body) => status === 200 && Array.isArray(body?.choices) && typeof body.choices[0]?.message?.content === "string" },
+  { id: "requests", label: "Request log", method: "GET", path: "/v1/requests?limit=3", detail: "Lists your own recent calls",
+    verify: (status, body) => status === 200 && Array.isArray(body?.data) },
+];
+
+function renderDataView() {
+  const container = $("#view");
+  container.innerHTML =
+    '<div class="docs-top"><div><span class="eyebrow">Data bench</span><h2>Prove the wire, then read the trail.</h2><p>Every check runs against this endpoint with your own key. The only network call beyond this server is the model call inside the chat check.</p></div><button class="btn primary" id="run-contract">Run contract tests</button></div>' +
+    '<div class="grid-2">' +
+      '<section class="card"><div class="card-head"><div><h2 class="card-title">Contract checks</h2><p class="card-sub">Shape, auth, usage and the request log, end to end.</p></div><span class="badge neutral" id="contract-badge">not run</span></div><div class="check-list" id="contract-list">' + renderContractList() + '</div></section>' +
+      '<section class="card"><div class="card-head"><div><h2 class="card-title">Your request log</h2><p class="card-sub">Metadata for calls made with this key. Prompt text is stored only when the admin turns it on.</p></div><button class="btn sm ghost" id="refresh-requests">Refresh</button></div><div id="request-log">Loading…</div></section>' +
+    '</div>' +
+    '<section class="card mt-16"><div class="card-head"><div><h2 class="card-title">Sample payloads</h2><p class="card-sub">Copy one into cURL, fetch or the OpenAI SDK.</p></div></div>' +
+      '<div class="grid-2">' +
+        '<div><h3 class="mini-title">Chat completion</h3><pre class="code">' + escapeHtml(chatSample()) + '</pre></div>' +
+        '<div><h3 class="mini-title">Upload a file</h3><pre class="code">' + escapeHtml(fileSample()) + '</pre></div>' +
+      '</div>' +
+    '</section>';
+  $("#run-contract")?.addEventListener("click", runContractTests);
+  $("#refresh-requests")?.addEventListener("click", loadRequestLog);
+  renderContractList();
+  loadRequestLog();
+}
+
+function chatSample() {
+  const BS = String.fromCharCode(92);
+  return [
+    'curl ' + PUBLIC_ORIGIN + '/v1/chat/completions ' + BS,
+    '  -H "Authorization: Bearer ' + (state.me?.key?.prefix || "ocn_live_...") + '" ' + BS,
+    '  -H "Content-Type: application/json" ' + BS,
+    '  -d ' + String.fromCharCode(39) + '{"model":"' + (state.chatModel || "ocean") + '","messages":[{"role":"user","content":"Hello"}]}' + String.fromCharCode(39),
+  ].join("\n");
+}
+
+function fileSample() {
+  const BS = String.fromCharCode(92);
+  return [
+    'curl ' + PUBLIC_ORIGIN + '/v1/files ' + BS,
+    '  -H "Authorization: Bearer ' + (state.me?.key?.prefix || "ocn_live_...") + '" ' + BS,
+    '  -F "file=@receipt.jpg"',
+  ].join("\n");
+}
+
+function renderContractList() {
+  const host = $("#contract-list");
+  const badge = $("#contract-badge");
+  if (badge) {
+    const checks = state.contractChecks || [];
+    const passed = checks.filter((check) => check.state === "pass").length;
+    const failed = checks.filter((check) => check.state === "fail").length;
+    badge.className = "badge " + (failed ? "err" : checks.length ? "ok" : "neutral");
+    badge.textContent = checks.length ? passed + "/" + checks.length + " pass" : "not run";
+  }
+  if (!host) return;
+  const checks = state.contractChecks;
+  if (!checks) {
+    host.innerHTML = CONTRACT_CHECKS.map((check) =>
+      '<div class="check-item"><div class="check-main"><div class="check-title">' + escapeHtml(check.label) + '</div><div class="check-detail">' + escapeHtml(check.method + " " + check.path + " · " + check.detail) + '</div></div><span class="badge neutral">ready</span></div>'
+    ).join("");
+    return;
+  }
+  host.innerHTML = checks.map((check) => {
+    const stateLabel = { pending: "queued", running: "running", pass: "pass", fail: "fail" }[check.state] || check.state;
+    const badgeClass = check.state === "pass" ? "ok" : check.state === "fail" ? "err" : check.state === "running" ? "warn" : "neutral";
+    return '<div class="check-item"><div class="check-main"><div class="check-title">' + escapeHtml(check.label) + '</div><div class="check-detail">' + escapeHtml(check.detail || "") + (check.ms ? " · " + num(check.ms) + "ms" : "") + '</div></div><span class="badge ' + badgeClass + '">' + escapeHtml(stateLabel) + '</span></div>';
+  }).join("");
+}
+
+async function runContractTests() {
+  if (state.contractRunning) return;
+  state.contractRunning = true;
+  state.contractChecks = CONTRACT_CHECKS.map((check) => ({ id: check.id, label: check.label, detail: check.method + " " + check.path, state: "pending", ms: 0 }));
+  renderContractList();
+  for (const check of CONTRACT_CHECKS) {
+    const entry = state.contractChecks.find((item) => item.id === check.id);
+    entry.state = "running";
+    renderContractList();
+    const started = Date.now();
+    try {
+      const response = await fetch(check.path, {
+        method: check.method,
+        headers: {
+          authorization: "Bearer " + state.key,
+          ...(check.body ? { "content-type": "application/json" } : {}),
+        },
+        body: check.body ? JSON.stringify(check.body()) : undefined,
+      });
+      const text = await response.text();
+      let body = null;
+      try { body = text ? JSON.parse(text) : null; } catch {}
+      const ok = check.verify(response.status, body);
+      entry.state = ok ? "pass" : "fail";
+      entry.detail = ok ? check.detail : "HTTP " + response.status + (body?.error?.message ? " · " + body.error.message : "");
+    } catch (error) {
+      entry.state = "fail";
+      entry.detail = error.message;
+    }
+    entry.ms = Date.now() - started;
+    renderContractList();
+  }
+  state.contractRunning = false;
+  const failed = state.contractChecks.filter((check) => check.state === "fail");
+  toast(failed.length ? failed.length + " check(s) failed" : "All contract checks passed");
+  loadRequestLog();
+}
+
+async function loadRequestLog() {
+  const host = $("#request-log");
+  if (!host) return;
+  try {
+    const data = await api("/v1/requests?limit=25");
+    const entries = data.data || [];
+    if (!entries.length) {
+      host.innerHTML = '<div class="empty">No calls with this key yet. Run a contract test or open the playground.</div>';
+      return;
+    }
+    host.innerHTML = '<div class="table-wrap"><table><thead><tr><th>Time</th><th>Model</th><th>Tokens</th><th>Latency</th><th>Status</th></tr></thead><tbody>' +
+      entries.map((entry) =>
+        '<tr><td class="cell-mono">' + clock(entry.ts) + '</td>' +
+        '<td class="cell-strong">' + escapeHtml(entry.model || "—") + '</td>' +
+        '<td class="cell-mono">' + num(entry.totalTokens) + '</td>' +
+        '<td class="cell-mono">' + num(entry.latencyMs) + 'ms</td>' +
+        '<td><span class="status-cell ' + (entry.status < 400 ? "ok" : "err") + '"><span class="dot ' + (entry.status < 400 ? "ok" : "bad") + '"></span>' + num(entry.status) + '</span></td></tr>'
+      ).join("") + '</tbody></table></div>';
+  } catch (error) {
+    host.innerHTML = '<div class="empty">' + escapeHtml(error.message) + '</div>';
+  }
+}
+
+function roleLabel(role) {
+  return { admin: "Admin", member: "Member", tester: "Data tester" }[role] || "Member";
+}
+
+function barChart(series) {
+  if (!Array.isArray(series) || !series.length) return '<div class="empty">No request data yet.</div>';
+  const max = Math.max(1, ...series.map((day) => day.requests));
+  return '<div class="chart">' + series.map((day, index) => {
+    const height = Math.max(2, Math.round((day.requests / max) * 100));
+    const label = day.date.slice(5).replace("-", "/");
+    const today = index === series.length - 1;
+    return `<div class="bar-col ${today ? "today" : ""}">
+      <span class="tip">${num(day.requests)} req · ${compact(day.tokens)} tok</span>
+      <div class="bar-track"><div class="bar" style="height:${height}%"></div></div>
+      <span class="bar-label">${label}</span>
+    </div>`;
+  }).join("") + "</div>";
+}
+
+function recentTable(recent) {
+  if (!recent.length) return '<div class="empty">No requests yet.</div>';
+  return `<div class="table-wrap"><table><thead><tr><th>Time</th><th>Model</th><th>Provider</th><th>Tokens</th><th>Latency</th><th>Status</th></tr></thead><tbody>
+    ${recent.slice(0, 12).map((entry) => `<tr>
+      <td class="cell-mono">${clock(entry.ts)}</td>
+      <td class="cell-strong">${escapeHtml(entry.model || "—")}</td>
+      <td class="cell-mono">${escapeHtml(entry.provider || "—")}</td>
+      <td class="cell-mono">${num(entry.totalTokens)}</td>
+      <td class="cell-mono">${num(entry.latencyMs)}ms</td>
+      <td><span class="status-cell ${entry.status < 400 ? "ok" : "err"}"><span class="dot ${entry.status < 400 ? "ok" : "bad"}"></span>${entry.status}</span></td>
+    </tr>`).join("")}
+  </tbody></table></div>`;
+}
+
+// ---------------- playground ----------------
+
+async function renderPlayground() {
+  const container = $("#view");
+  if (!state.models.length) await loadModels();
+  const aliases = state.models.filter((model) => model.ocean?.alias || model.owned_by === "ocean");
+  const options = (aliases.length ? aliases : [{ id: "ocean" }]).map((model) =>
+    `<option value="${escapeHtml(model.id)}" ${model.id === state.chatModel ? "selected" : ""}>${escapeHtml(model.id)}</option>`
+  ).join("");
+  container.innerHTML = `
+    <div class="playground">
+      <section class="card chat-panel">
+        <div class="chat-head">
+          <div class="chat-head-left"><span class="badge admin">SSE</span><span class="tiny muted">streaming · tools · vision</span></div>
+          <div class="chat-head-actions"><a class="btn sm ghost" href="#/create">Create</a><button class="btn sm ghost" id="clear-chat">Clear</button></div>
+        </div>
+        <div class="messages" id="messages" role="log" aria-live="polite" aria-label="Conversation with Ocean"></div>
+        <div class="row wrap" id="suggestions" style="padding:0 13px 8px; gap:6px;"></div>
+        <form class="composer" id="composer">
+          <div class="pending hidden" id="pending"></div>
+          <div class="composer-row">
+            <button class="attach-btn" id="attach-btn" type="button" aria-label="Attach photos or files" title="Attach photos, PDFs, audio, video or documents">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.9 17.7a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
+            </button>
+            <input id="file-input" type="file" hidden multiple accept="${ATTACH_ACCEPT}">
+            <textarea id="chat-input" rows="1" placeholder="Ask Ocean anything…" aria-label="Message"></textarea>
+            <button class="send-btn" id="send-btn" type="submit" aria-label="Send">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
+          <div class="play-tools">
+            <label>Model <select id="chat-model">${options}</select></label>
+            <span class="tiny muted" id="attach-note">Photos, PDFs, audio, video or documents · 10 MB</span>
+            <label>Temp <input type="range" id="chat-temp" class="range" min="0" max="1.5" step="0.1" value="${state.chatTemp}"><span class="mono tiny" id="temp-val">${state.chatTemp.toFixed(1)}</span></label>
+            <label class="row" style="gap:6px;cursor:pointer"><span class="switch"><input type="checkbox" id="tools-demo" ${state.toolsDemo ? "checked" : ""}><span></span></span><span>Weather tool</span></label>
+            <button class="btn sm ghost" type="button" id="toggle-system">System prompt</button>
+          </div>
+          <div class="play-tools">
+            <label>Intellect
+              <select id="chat-intellect">
+                <option value="auto">Adaptive</option>
+                <option value="instant">Instant</option>
+                <option value="standard">Standard</option>
+                <option value="deep">Deep reasoning</option>
+                <option value="max">Maximum reasoning</option>
+              </select>
+            </label>
+            <span class="tiny muted" id="intellect-note">Adaptive thinks longer on hard questions.</span>
+          </div>
+          <div id="system-wrap" class="hidden">
+            <div class="field"><label for="system-prompt">System prompt</label><textarea id="system-prompt" rows="3">${escapeHtml(state.chatSystem)}</textarea></div>
+          </div>
+        </form>
+      </section>
+      <section class="card inspector">
+        <div class="tabs" id="inspector-tabs">
+          <button class="tab ${state.inspectorTab === "request" ? "active" : ""}" data-tab="request">Request</button>
+          <button class="tab ${state.inspectorTab === "response" ? "active" : ""}" data-tab="response">Response</button>
+          <button class="tab ${state.inspectorTab === "curl" ? "active" : ""}" data-tab="curl">cURL</button>
+        </div>
+        <div class="inspector-body" id="inspector-body"></div>
+        <div class="inspector-foot"><span id="inspector-model">${escapeHtml(state.chatModel)}</span><span id="inspector-latency">ready</span></div>
+      </section>
+    </div>
+  `;
+  renderMessages();
+  renderSuggestions();
+  renderInspector();
+  renderPending();
+  const messagesEl = $("#messages");
+  if (messagesEl && !messagesEl.dataset.copyWired) {
+    messagesEl.dataset.copyWired = "1";
+    messagesEl.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-copy-index]");
+      if (!button) return;
+      const message = state.chat[Number(button.dataset.copyIndex)];
+      if (!message || !message.content) return;
+      navigator.clipboard.writeText(message.content).then(
+        () => toast("Copied"),
+        () => toast("Copy blocked by the browser")
+      );
+    });
+  }
+  $("#attach-btn").addEventListener("click", () => $("#file-input").click());
+  $("#file-input").addEventListener("change", (event) => {
+    addFiles(event.target.files);
+    event.target.value = "";
+  });
+  const panel = $(".chat-panel");
+  if (panel) {
+    panel.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer) return;
+      event.preventDefault();
+      panel.classList.add("dragging");
+    });
+    panel.addEventListener("dragleave", () => panel.classList.remove("dragging"));
+    panel.addEventListener("drop", (event) => {
+      event.preventDefault();
+      panel.classList.remove("dragging");
+      if (event.dataTransfer) addFiles(event.dataTransfer.files);
+    });
+  }
+  $("#chat-input").addEventListener("paste", (event) => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (files.length) {
+      event.preventDefault();
+      addFiles(files);
+    }
+  });
+  const sendButton = $("#send-btn");
+  if (sendButton) {
+    sendButton.addEventListener("click", (event) => {
+      if (state.busy && state.abort) {
+        event.preventDefault();
+        state.abort.abort();
+      }
+    });
+  }
+  $("#chat-model").addEventListener("change", (event) => {
+    state.chatModel = event.target.value;
+    try { localStorage.setItem("ocean.play.model", state.chatModel); } catch (error) {}
+    $("#inspector-model").textContent = state.chatModel;
+  });
+  $("#chat-temp").addEventListener("input", (event) => {
+    state.chatTemp = Number(event.target.value);
+    $("#temp-val").textContent = state.chatTemp.toFixed(1);
+  });
+  $("#tools-demo").addEventListener("change", (event) => {
+    state.toolsDemo = event.target.checked;
+    const note = $("#intellect-note");
+    if (note) note.textContent = (state.chatIntellect === "auto" ? "Adaptive thinks longer on hard questions." : "") + (state.toolsDemo ? " Tools take a single pass." : "");
+  });
+  const intellectSelect = $("#chat-intellect");
+  if (intellectSelect) {
+    const intellectNotes = {
+      auto: "Adaptive thinks longer on hard questions.",
+      instant: "One fast pass. Cheapest and quickest.",
+      standard: "One careful pass with a reasoning contract.",
+      deep: "Plan, draft, critique and revise. Slower, stronger.",
+      max: "Two or three drafts, a judge, synthesis and a critique. Slowest, strongest.",
+    };
+    const syncIntellectNote = () => {
+      const note = $("#intellect-note");
+      if (note) note.textContent = (intellectNotes[state.chatIntellect] || "") + (state.toolsDemo ? " Tools take a single pass." : "");
+    };
+    intellectSelect.value = state.chatIntellect;
+    syncIntellectNote();
+    intellectSelect.addEventListener("change", (event) => {
+      state.chatIntellect = event.target.value;
+      try { localStorage.setItem("ocean.play.intellect", state.chatIntellect); } catch (error) {}
+      syncIntellectNote();
+    });
+  }
+  $("#toggle-system").addEventListener("click", () => $("#system-wrap").classList.toggle("hidden"));
+  $("#system-prompt").addEventListener("input", (event) => { state.chatSystem = event.target.value; });
+  $("#composer").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.busy) return;
+    const input = $("#chat-input");
+    const text = input.value.trim();
+    if (!text && !state.attachments.length) return;
+    const attachments = state.attachments.slice();
+    input.value = "";
+    input.style.height = "auto";
+    clearPending();
+    await waitForUploads(attachments);
+    sendMessage(text, { attachments });
+  });
+  $("#chat-input").addEventListener("input", (event) => {
+    event.target.style.height = "auto";
+    event.target.style.height = Math.min(140, event.target.scrollHeight) + "px";
+  });
+  $("#chat-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $("#composer").requestSubmit();
+    }
+  });
+  $("#clear-chat").addEventListener("click", () => {
+    state.chat = [];
+    state.lastRequest = null;
+    state.lastResponse = null;
+    renderMessages();
+    renderInspector();
+  });
+  $$("#inspector-tabs .tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      state.inspectorTab = tab.dataset.tab;
+      $$("#inspector-tabs .tab").forEach((other) => other.classList.toggle("active", other === tab));
+      renderInspector();
+    });
+  });
+}
+
+function renderSuggestions() {
+  const wrap = $("#suggestions");
+  if (!wrap) return;
+  const prompts = [
+    "Explain your own API in one paragraph.",
+    "Write a Python function that tails a log file.",
+    "Use the weather tool for Dublin.",
+    "Return JSON with three startup names.",
+  ];
+  wrap.innerHTML = prompts.map((prompt) => `<button type="button" class="btn sm ghost" data-prompt="${escapeHtml(prompt)}">${escapeHtml(prompt)}</button>`).join("");
+  $$("[data-prompt]", wrap).forEach((button) => {
+    button.addEventListener("click", () => sendMessage(button.dataset.prompt));
+  });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return "0 B";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " KB";
+  return (bytes / 1024 / 1024).toFixed(1) + " MB";
+}
+
+function fileExtension(name) {
+  const match = /\.([a-z0-9]+)$/i.exec(String(name || ""));
+  return match ? match[1].slice(0, 4).toUpperCase() : "FILE";
+}
+
+function renderPending() {
+  const wrap = $("#pending");
+  if (!wrap) return;
+  wrap.classList.toggle("hidden", !state.attachments.length);
+  wrap.innerHTML = state.attachments.map((attachment) => {
+    const thumb = attachment.previewUrl
+      ? `<img src="${escapeHtml(attachment.previewUrl)}" alt="">`
+      : `<span>${escapeHtml(fileExtension(attachment.name))}</span>`;
+    const status = attachment.status === "uploading" ? "Uploading…" : attachment.status === "error" ? "Failed" : formatBytes(attachment.size);
+    return `<div class="attachment ${attachment.status}" data-uid="${escapeHtml(attachment.uid)}" title="${escapeHtml(attachment.name)}">
+      <div class="attachment-thumb">${thumb}</div>
+      <div class="attachment-body"><span class="attachment-name">${escapeHtml(attachment.name)}</span><span class="attachment-meta">${escapeHtml(status)}</span></div>
+      <button type="button" class="attachment-remove" data-remove="${escapeHtml(attachment.uid)}" aria-label="Remove ${escapeHtml(attachment.name)}">×</button>
+    </div>`;
+  }).join("");
+  $$("[data-remove]", wrap).forEach((button) => {
+    button.addEventListener("click", () => removeAttachment(button.dataset.remove));
+  });
+}
+
+function addFiles(fileList) {
+  const files = Array.from(fileList || []);
+  for (const file of files) {
+    if (state.attachments.length >= MAX_ATTACHMENTS) {
+      toast(`Up to ${MAX_ATTACHMENTS} files per message.`);
+      break;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      toast(`${file.name || "That file"} is over 10 MB.`);
+      continue;
+    }
+    const total = state.attachments.reduce((sum, attachment) => sum + attachment.size, 0) + file.size;
+    if (total > MAX_TOTAL_BYTES) {
+      toast("Attachments are limited to 10 MB in total.");
+      continue;
+    }
+    const attachment = {
+      uid: Math.random().toString(36).slice(2, 9),
+      file,
+      name: file.name || "photo",
+      mime: file.type || "application/octet-stream",
+      size: file.size,
+      status: "uploading",
+      id: null,
+      dataUrl: null,
+      previewUrl: /^image\/(png|jpe?g|webp|gif|avif)$/.test(file.type) ? URL.createObjectURL(file) : null,
+    };
+    state.attachments.push(attachment);
+    attachment.upload = uploadAttachment(attachment);
+  }
+  renderPending();
+}
+
+async function uploadAttachment(attachment) {
+  try {
+    const form = new FormData();
+    form.append("file", attachment.file, attachment.name);
+    const response = await fetch("/v1/files", {
+      method: "POST",
+      headers: { authorization: "Bearer " + state.key },
+      body: form,
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      const failure = new Error(payload?.error?.message || "upload failed (" + response.status + ")");
+      failure.fatal = response.status >= 400 && response.status < 500;
+      throw failure;
+    }
+    attachment.id = payload.id;
+    attachment.status = "ready";
+  } catch (error) {
+    if (error?.fatal) {
+      attachment.status = "error";
+      toast(attachment.name + ": " + error.message);
+    } else {
+      try {
+        attachment.dataUrl = await readAsDataUrl(attachment.file);
+        attachment.status = "ready";
+      } catch {
+        attachment.status = "error";
+        toast(attachment.name + ": " + (error?.message || "upload failed"));
+      }
+    }
+  }
+  renderPending();
+}
+
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error || new Error("could not read the file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function removeAttachment(uid) {
+  state.attachments = state.attachments.filter((attachment) => attachment.uid !== uid);
+  renderPending();
+}
+
+function clearPending() {
+  state.attachments = [];
+  renderPending();
+}
+
+function waitForUploads(attachments) {
+  const jobs = attachments.map((attachment) => attachment.upload).filter(Boolean);
+  return Promise.all(jobs.map((job) => job.catch(() => {})));
+}
+
+function attachmentPart(attachment) {
+  if (attachment.id) return { type: "file", file: { file_id: attachment.id } };
+  if (attachment.dataUrl) return { type: "file", file: { filename: attachment.name, file_data: attachment.dataUrl } };
+  return null;
+}
+
+function renderMessages() {
+  const wrap = $("#messages");
+  if (!wrap) return;
+  if (!state.chat.length) {
+    wrap.innerHTML = `<div class="msg msg-assistant"><div class="msg-bubble"><p>I am Ocean, running on your own endpoint. Ask me anything.</p><p class="tiny muted">The weather toggle gives me one real function to call. The inspector shows the exact request and response.</p></div></div>`;
+    return;
+  }
+  wrap.innerHTML = state.chat.map((message, index) => {
+    if (message.role === "tool") {
+      const copyButton = !mine && !message.streaming && message.content
+      ? '<button class="msg-copy" type="button" data-copy-index="' + index + '" aria-label="Copy reply">Copy</button>'
+      : '';
+    return `<div class="msg msg-tool"><div class="msg-bubble">tool · ${escapeHtml(message.name || "result")}\n${escapeHtml(truncate(message.content, 500))}</div></div>`;
+    }
+    const mine = message.role === "user";
+    const content = message.streaming && !message.content
+      ? '<div class="msg-thinking"><span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span>' + (message.reasoningSteps?.length ? '<span class="thinking-label">' + escapeHtml(message.reasoningSteps[message.reasoningSteps.length - 1].name) + '…</span>' : '') + '</div>'
+      : markdown(message.content || "");
+    const attachments = mine && message.attachments?.length
+      ? `<div class="msg-attachments">${message.attachments.map((attachment) => attachment.previewUrl
+          ? `<img src="${escapeHtml(attachment.previewUrl)}" alt="${escapeHtml(attachment.name)}">`
+          : `<span class="msg-file">${escapeHtml(attachment.name)}</span>`).join("")}</div>`
+      : "";
+    const reasoning = message.reasoningSteps?.length
+      ? '<div class="msg-reasoning">' + message.reasoningSteps.map((step) => '<span class="reason-chip' + (step.error ? ' failed' : '') + '">' + escapeHtml(step.name) + (step.verdict ? ' · ' + escapeHtml(step.verdict) : '') + (step.ms ? ' · ' + (Math.round(step.ms / 100) / 10) + 's' : '') + '</span>').join('') + '</div>'
+      : '';
+    const meta = [];
+    if (message.intellect?.mode) {
+      const requested = message.intellect.requested && message.intellect.requested !== message.intellect.mode
+        ? ' (' + escapeHtml(message.intellect.requested) + ' requested)'
+        : '';
+      meta.push('intellect: ' + escapeHtml(message.intellect.mode) + requested + (message.intellect.fallback ? ' · fallback' : ''));
+    }
+    if (message.model) meta.push(escapeHtml(message.model));
+    if (message.latency) meta.push(message.latency + "ms");
+    if (message.usage) meta.push(num(message.usage.total_tokens || 0) + " tok");
+    if (message.cached) meta.push("cache hit");
+    const tools = message.tool_calls?.length
+      ? `<div class="msg-meta">${message.tool_calls.map((call) => "→ " + escapeHtml(call.function?.name || "tool") + "(" + escapeHtml(truncate(call.function?.arguments || "", 80)) + ")").join("<br>")}</div>`
+      : "";
+    return `<div class="msg ${mine ? "msg-user" : "msg-assistant"}" data-index="${index}">
+      <div class="msg-bubble">${attachments}${content}</div>
+      ${reasoning}
+      ${tools}
+      ${copyButton}
+      ${meta.length ? `<div class="msg-meta">${meta.join(" · ")}</div>` : ""}
+    </div>`;
+  }).join("");
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+function renderInspector() {
+  const body = $("#inspector-body");
+  if (!body) return;
+  const request = state.lastRequest;
+  const response = state.lastResponse;
+  if (state.inspectorTab === "request") {
+    body.innerHTML = request
+      ? '<pre class="code">' + escapeHtml(JSON.stringify(request, null, 2)) + "</pre>"
+      : '<div class="empty">Send a message to see the request.</div>';
+  } else if (state.inspectorTab === "response") {
+    if (!response) {
+      body.innerHTML = '<div class="empty">No response yet.</div>';
+    } else {
+      const usage = response.usage || {};
+      body.innerHTML = `
+        <div class="metrics">
+          <div class="metric"><span>Latency</span><strong>${num(response.latencyMs || 0)}ms</strong></div>
+          <div class="metric"><span>Model</span><strong>${escapeHtml(response.model || "—")}</strong></div>
+          <div class="metric"><span>Tokens in</span><strong>${num(usage.prompt_tokens || 0)}</strong></div>
+          <div class="metric"><span>Tokens out</span><strong>${num(usage.completion_tokens || 0)}</strong></div>
+        </div>
+        <pre class="code">${escapeHtml(JSON.stringify(response.payload || response, null, 2))}</pre>
+      `;
+    }
+  } else {
+    const curl = request
+      ? `curl ${PUBLIC_ORIGIN}/v1/chat/completions \\
+  -H "Authorization: Bearer \$OCEAN_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '${JSON.stringify(request)}'`
+      : `curl ${PUBLIC_ORIGIN}/v1/chat/completions \\
+  -H "Authorization: Bearer \$OCEAN_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"ocean","messages":[{"role":"user","content":"Hello"}]}'`;
+    body.innerHTML = '<div class="snippet-wrap"><button class="btn sm ghost copy-chip" data-copy-text="' + escapeHtml(curl) + '">Copy</button><pre class="code">' + escapeHtml(curl) + "</pre></div>";
+  }
+  const latency = $("#inspector-latency");
+  if (latency) latency.textContent = response?.latencyMs ? response.latencyMs + "ms" : "ready";
+}
+
+async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
+  if (state.busy) return;
+  const usable = attachments.filter((attachment) => attachment.id || attachment.dataUrl);
+  if (!text && !usable.length) {
+    toast("That attachment did not upload. Try again.");
+    return;
+  }
+  if (!state.chat.length || state.chat[state.chat.length - 1]?.role !== "tool") {
+    state.chat.push({ role: "user", content: text, attachments });
+  }
+  const assistant = { role: "assistant", content: "", streaming: true, tool_calls: [] };
+  state.chat.push(assistant);
+  renderMessages();
+
+  const messages = [];
+  if (state.chatSystem.trim()) messages.push({ role: "system", content: state.chatSystem.trim() });
+  for (const message of state.chat) {
+    if (message === assistant) continue;
+    if (message.role === "tool") {
+      messages.push({ role: "tool", tool_call_id: message.tool_call_id, name: message.name, content: message.content });
+    } else if (message.tool_calls?.length) {
+      messages.push({ role: message.role, content: message.content, tool_calls: message.tool_calls });
+    } else if (message.role === "user" && message.attachments?.length) {
+      const parts = [];
+      if (message.content) parts.push({ type: "text", text: message.content });
+      for (const attachment of message.attachments) {
+        const part = attachmentPart(attachment);
+        if (part) parts.push(part);
+      }
+      messages.push({ role: "user", content: parts.length ? parts : "" });
+    } else {
+      messages.push({ role: message.role, content: message.content });
+    }
+  }
+
+  const body = {
+    model: state.chatModel,
+    messages,
+    temperature: state.chatTemp,
+    stream: true,
+    stream_options: { include_usage: true },
+    intellect: state.chatIntellect,
+  };
+  if (state.toolsDemo) {
+    body.tools = [{
+      type: "function",
+      function: {
+        name: "get_weather",
+        description: "Get the current weather for a city.",
+        parameters: {
+          type: "object",
+          properties: { city: { type: "string", description: "City name" } },
+          required: ["city"],
+        },
+      },
+    }];
+    body.tool_choice = "auto";
+  }
+
+  state.lastRequest = body;
+  state.busy = true;
+  const sendBtn = $("#send-btn");
+  if (sendBtn) {
+    sendBtn.disabled = false;
+    sendBtn.innerHTML = STOP_ICON;
+    sendBtn.setAttribute("aria-label", "Stop");
+    sendBtn.title = "Stop";
+  }
+  $("#inspector-model").textContent = state.chatModel;
+  renderInspector();
+  const started = Date.now();
+  let usage = null;
+  let reasoning = "";
+  const toolCalls = new Map();
+
+  try {
+    await streamChat(body, (event) => {
+      if (event.type === "text") {
+        assistant.content += event.text;
+        renderMessages();
+      } else if (event.type === "reasoning") {
+        reasoning += event.text;
+      } else if (event.type === "tool") {
+        const index = event.call.index ?? 0;
+        const current = toolCalls.get(index) || { id: "", type: "function", function: { name: "", arguments: "" } };
+        if (event.call.id) current.id = event.call.id;
+        if (event.call.function?.name) current.function.name += event.call.function.name;
+        if (event.call.function?.arguments) current.function.arguments += event.call.function.arguments;
+        toolCalls.set(index, current);
+      } else if (event.type === "usage") {
+        usage = event.usage;
+      } else if (event.type === "image") {
+        assistant.content += "\n\n![generated image](" + event.url + ")";
+        renderMessages();
+      } else if (event.type === "meta") {
+        assistant.meta = assistant.meta || {};
+        if (event.meta?.intellect) {
+          assistant.intellect = { ...(assistant.intellect || {}), ...event.meta.intellect };
+          if (event.meta.intellect.step) {
+            assistant.reasoningSteps = assistant.reasoningSteps || [];
+            assistant.reasoningSteps.push(event.meta.intellect.step);
+            renderMessages();
+          }
+        } else {
+          assistant.meta = event.meta;
+        }
+      }
+    });
+
+    assistant.streaming = false;
+    assistant.tool_calls = Array.from(toolCalls.values()).filter((call) => call.function.name);
+    assistant.usage = usage;
+    assistant.latency = Date.now() - started;
+    assistant.model = state.chatModel;
+    if (reasoning) assistant.reasoning = reasoning;
+    state.lastResponse = {
+      model: state.chatModel,
+      latencyMs: assistant.latency,
+      usage,
+      payload: {
+        model: state.chatModel,
+        content: assistant.content,
+        tool_calls: assistant.tool_calls,
+        reasoning: reasoning || undefined,
+        intellect: assistant.intellect || undefined,
+        usage,
+      },
+    };
+    renderMessages();
+    renderInspector();
+
+    if (assistant.tool_calls.length && state.toolsDemo && toolRound < 2) {
+      for (const call of assistant.tool_calls) {
+        const args = safeParse(call.function.arguments);
+        const result = call.function.name === "get_weather"
+          ? { city: args.city || "unknown", temp_c: 14, condition: "clear", wind_kph: 11 }
+          : { error: "unknown tool" };
+        state.chat.push({
+          role: "tool",
+          tool_call_id: call.id,
+          name: call.function.name,
+          content: JSON.stringify(result),
+        });
+      }
+      state.busy = false;
+      $("#send-btn").disabled = false;
+      await sendMessage("", { toolRound: toolRound + 1 });
+      return;
+    }
+  } catch (error) {
+    assistant.streaming = false;
+    assistant.content = assistant.content || "Request failed: " + error.message;
+    assistant.error = true;
+    state.lastResponse = { model: state.chatModel, latencyMs: Date.now() - started, usage, payload: { error: error.message } };
+    renderMessages();
+    renderInspector();
+    toast(error.message);
+  } finally {
+    state.busy = false;
+    const button = $("#send-btn");
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = SEND_ICON;
+      button.setAttribute("aria-label", "Send");
+      button.title = "Send";
+    }
+    state.abort = null;
+  }
+}
+
+async function streamChat(body, onEvent) {
+  const controller = new AbortController();
+  state.abort = controller;
+  const response = await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + state.key,
+    },
+    body: JSON.stringify(body),
+    signal: controller.signal,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new ApiError(payload?.error?.message || "HTTP " + response.status, response.status, payload);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let index;
+    while ((index = buffer.indexOf("\n\n")) !== -1) {
+      const raw = buffer.slice(0, index);
+      buffer = buffer.slice(index + 2);
+      const dataLines = raw.split("\n").filter((line) => line.startsWith("data: ")).map((line) => line.slice(6));
+      if (!dataLines.length) continue;
+      const data = dataLines.join("\n");
+      if (data === "[DONE]") return;
+      let json;
+      try { json = JSON.parse(data); } catch { continue; }
+      if (json.error) throw new ApiError(json.error.message || "Stream failed", 502, json);
+      if (json.ocean) onEvent({ type: "meta", meta: json.ocean });
+      if (json.usage) onEvent({ type: "usage", usage: json.usage });
+      const delta = json.choices?.[0]?.delta;
+      if (delta) {
+        if (delta.content) onEvent({ type: "text", text: delta.content });
+        if (delta.reasoning_content) onEvent({ type: "reasoning", text: delta.reasoning_content });
+        if (Array.isArray(delta.tool_calls)) {
+          for (const call of delta.tool_calls) onEvent({ type: "tool", call });
+        }
+        if (Array.isArray(delta.images)) {
+          for (const image of delta.images) {
+            if (image.image_url?.url) onEvent({ type: "image", url: image.image_url.url });
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---------------- keys ----------------
+
+// ---------------- create ----------------
+
+const CREATE_KINDS = [
+  { id: "image", label: "Image", verb: "Generate image", placeholder: "A moody product shot of a black ceramic mug on wet slate, morning light, shallow depth of field" },
+  { id: "video", label: "Video", verb: "Generate video", placeholder: "A red ball bouncing across a wooden floor, slow motion, warm afternoon light" },
+  { id: "voice", label: "Voice", verb: "Generate voice", placeholder: "Paste the script you want Ocean to read out loud…" },
+  { id: "music", label: "Music", verb: "Generate music", placeholder: "A calm lo-fi beat with vinyl crackle, warm keys, no vocals" },
+  { id: "file", label: "File", verb: "Generate file", placeholder: "A one-page project brief for a coffee subscription startup" },
+];
+
+const CREATE_VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"];
+
+const CREATE_FORMATS = [
+  ["pdf", "PDF document"], ["docx", "Word document"], ["xlsx", "Excel workbook"],
+  ["pptx", "PowerPoint deck"], ["csv", "CSV"], ["md", "Markdown"], ["html", "HTML page"],
+  ["svg", "SVG image"], ["txt", "Text"], ["json", "JSON"], ["ics", "Calendar"], ["zip", "ZIP archive"],
+];
+
+const aspectSizes = {
+  "1:1": "1024x1024", "16:9": "1536x1024", "9:16": "1024x1536",
+  "4:3": "1536x1024", "3:4": "1024x1536", "3:2": "1536x1024", "2:3": "1024x1536",
+};
+
+function createKind() {
+  return CREATE_KINDS.find((kind) => kind.id === state.createKind) || CREATE_KINDS[0];
+}
+
+function renderCreate() {
+  const container = $("#view");
+  state.createBusy = false;
+  const kind = createKind();
+  container.innerHTML =
+    '<div class="create">' +
+      '<section class="card create-panel">' +
+        '<div class="create-head"><div><h2 class="card-title">Make something</h2><p class="card-sub">Pick a kind, describe it, and Ocean builds the file.</p></div><span class="badge ok">Live</span></div>' +
+        '<div class="kind-tabs" role="tablist">' +
+          CREATE_KINDS.map((item) => '<button type="button" class="kind-tab ' + (item.id === kind.id ? "active" : "") + '" data-kind="' + item.id + '" role="tab" aria-selected="' + (item.id === kind.id) + '">' + item.label + "</button>").join("") +
+        "</div>" +
+        '<form id="create-form">' +
+          '<textarea id="create-prompt" placeholder="' + escapeHtml(kind.placeholder) + '" aria-label="Prompt"></textarea>' +
+          '<div class="create-options" id="create-options">' + createOptionsHtml(kind.id) + "</div>" +
+          '<div class="create-actions"><span class="tiny muted" id="create-note">' + escapeHtml(createNote(kind.id)) + '</span><button class="btn primary" id="create-go" type="submit">' + escapeHtml(kind.verb) + "</button></div>" +
+        "</form>" +
+        '<div class="create-status" id="create-status"></div>' +
+        '<div id="create-result"></div>' +
+      "</section>" +
+      '<section class="card">' +
+        '<div class="card-head"><div><h2 class="card-title">Your creations</h2><p class="card-sub">Everything this key has generated, newest first.</p></div><button class="btn sm ghost" id="refresh-creations" type="button">Refresh</button></div>' +
+        '<div class="creations" id="creations"><div class="empty creations-empty">Loading…</div></div>' +
+      "</section>" +
+    "</div>";
+
+  $$("#view [data-kind]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.createKind = button.dataset.kind;
+      state.createResult = null;
+      renderCreate();
+    });
+  });
+  $("#create-form").addEventListener("submit", submitCreate);
+  const ref = $("#create-reference");
+  if (ref) {
+    ref.addEventListener("change", () => {
+      const file = ref.files?.[0];
+      const label = $("#reference-label");
+      if (label) label.textContent = file ? file.name : "No image";
+    });
+  }
+  $("#refresh-creations").addEventListener("click", () => loadCreations());
+  if (state.createResult) showCreateResult(state.createResult);
+  renderCreations();
+  loadCreations();
+}
+
+function createNote(kind) {
+  if (kind === "image") return "Gemini 3 Pro Image · up to 8K UHD";
+  if (kind === "video") return "Gemini Omni · 8K export available";
+  if (kind === "voice") return "Gemini TTS · up to 4,000 characters";
+  if (kind === "music") return "Lyria 3.5 · instrumental or vocal";
+  return "Built on this server · no provider needed for the file itself";
+}
+
+function createOptionsHtml(kind) {
+  if (kind === "image" || kind === "video") {
+    const aspects = kind === "image" ? ["1:1", "16:9", "9:16", "4:3", "3:4"] : ["16:9", "9:16"];
+    return '<div class="field"><label for="create-aspect">Aspect</label><select id="create-aspect">' +
+      aspects.map((value) => '<option value="' + value + '">' + value + "</option>").join("") +
+      '</select></div>' +
+      (kind === "image"
+        ? '<div class="field"><label for="create-model">Model</label><select id="create-model"><option value="ocean-image">Ocean Image (Pro)</option><option value="ocean-image-fast">Ocean Image Fast</option></select></div>' +
+          '<div class="field"><label for="create-quality">Quality</label><select id="create-quality"><option value="standard">Standard</option><option value="8k">8K UHD · 7680 px</option></select></div>'
+        : '<div class="field"><label for="create-resolution">Resolution</label><select id="create-resolution"><option value="720p">720p</option><option value="1080p">1080p</option><option value="4k">4K UHD</option><option value="8k">8K UHD · 7680 px</option></select></div>') +
+      '<div class="field" style="grid-column:1/-1"><label for="create-reference">Reference image</label><input id="create-reference" type="file" accept="image/*"><span class="hint" id="reference-label">Optional: Ocean edits or starts from this image</span></div>';
+  }
+  if (kind === "voice") {
+    return '<div class="field"><label for="create-voice">Voice</label><select id="create-voice">' +
+      CREATE_VOICES.map((voice) => '<option value="' + voice + '">' + voice + "</option>").join("") +
+      '</select></div><div class="field"><label for="create-style">Style</label><input id="create-style" type="text" placeholder="warm and confident"></div>';
+  }
+  if (kind === "music") {
+    return '<div class="field"><label for="create-music-hint">Length</label><select id="create-music-hint"><option value="short">Around 15 seconds</option><option value="full">Full clip</option></select></div>';
+  }
+  return '<div class="field"><label for="create-format">Format</label><select id="create-format">' +
+    CREATE_FORMATS.map((pair) => '<option value="' + pair[0] + '">' + pair[1] + "</option>").join("") +
+    '</select></div><div class="field"><label for="create-title">Title</label><input id="create-title" type="text" placeholder="Optional file title"></div>';
+}
+
+function setCreateStatus(html) {
+  const host = $("#create-status");
+  if (host) host.innerHTML = html;
+}
+
+function setCreateBusy(busy, label) {
+  state.createBusy = busy;
+  const button = $("#create-go");
+  if (button) {
+    button.disabled = busy;
+    button.textContent = busy ? "Working…" : createKind().verb;
+  }
+  if (busy) setCreateStatus('<div class="progress-line"><span class="spinner"></span><span>' + escapeHtml(label || "Generating…") + "</span></div>");
+}
+
+function createError(error) {
+  const message = error?.payload?.error?.message || error?.message || "That did not work.";
+  const retry = error?.payload?.error?.retry_after
+    ? '<div class="create-note">Quota resets at ' + escapeHtml(new Date(error.payload.error.retry_after).toLocaleString()) + ".</div>"
+    : "";
+  const speakable = state.createKind === "voice" && "speechSynthesis" in window
+    ? '<div style="margin-top:8px"><button class="btn sm ghost" id="speak-here" type="button">Read this script aloud here instead</button></div>'
+    : "";
+  setCreateStatus('<div class="create-error">' + escapeHtml(message) + speakable + "</div>" + retry);
+  $("#speak-here")?.addEventListener("click", () => {
+    const text = $("#create-prompt")?.value?.trim();
+    if (!text) return;
+    const utterance = new SpeechSynthesisUtterance(text);
+    const voices = window.speechSynthesis.getVoices();
+    const female = voices.find((voice) => /female|samantha|victoria|karen|moira|tessa|zira|aria|jenny|sonia/i.test(voice.name));
+    if (female) utterance.voice = female;
+    utterance.rate = 1;
+    utterance.pitch = 1.05;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  });
+}
+
+async function referenceImage() {
+  const input = $("#create-reference");
+  const file = input?.files?.[0];
+  if (!file) return null;
+  return readAsDataUrl(file);
+}
+
+async function submitCreate(event) {
+  event.preventDefault();
+  if (state.createBusy) return;
+  const prompt = $("#create-prompt").value.trim();
+  if (!prompt) {
+    $("#create-prompt").focus();
+    return;
+  }
+  const kind = state.createKind;
+  try {
+    if (kind === "image") await createImage(prompt);
+    else if (kind === "video") await createVideo(prompt);
+    else if (kind === "voice") await createVoice(prompt);
+    else if (kind === "music") await createMusic(prompt);
+    else await createFile(prompt);
+    loadCreations();
+  } catch (error) {
+    setCreateBusy(false);
+    createError(error);
+  }
+}
+
+async function createImage(prompt) {
+  setCreateBusy(true, "Painting your image…");
+  const aspect = $("#create-aspect").value;
+  const model = $("#create-model").value;
+  const quality = $("#create-quality")?.value || "standard";
+  const body = quality === "8k"
+    ? { model, prompt, size: "8k", aspect_ratio: aspect, response_format: "url" }
+    : { model, prompt, size: aspectSizes[aspect] || "1024x1024", response_format: "url" };
+  const reference = await referenceImage();
+  if (reference) body.image = reference;
+  const payload = await api("/v1/images/generations", { method: "POST", body });
+  const item = payload.data?.[0];
+  if (!item) throw new Error("The provider returned no image.");
+  setCreateBusy(false);
+  setCreateStatus("");
+  state.createResult = { kind: "image", url: item.url, file_id: item.file_id, mime: item.mime_type, filename: "ocean-image." + (item.mime_type === "image/jpeg" ? "jpg" : item.mime_type === "image/webp" ? "webp" : "png"), model: payload.model, width: item.width || payload.ocean?.width, height: item.height || payload.ocean?.height };
+  showCreateResult(state.createResult);
+  toast(payload.ocean?.fallback ? "Gemini was unavailable, so the free fallback drew it" : (quality === "8k" ? "8K image ready" : "Image ready"));
+}
+
+async function createVideo(prompt) {
+  setCreateBusy(true, "Starting the render…");
+  const body = {
+    prompt,
+    aspect_ratio: $("#create-aspect").value,
+    resolution: $("#create-resolution").value,
+  };
+  const reference = await referenceImage();
+  if (reference) body.image = reference;
+  const job = await api("/v1/videos/generations", { method: "POST", body });
+  setCreateStatus('<div class="progress-line"><span class="spinner"></span><span>Rendering with Gemini Omni… 0s</span></div>');
+  await pollVideoJob(job.id);
+}
+
+async function pollVideoJob(id) {
+  const started = Date.now();
+  let job = null;
+  while (Date.now() - started < 6 * 60 * 1000) {
+    await sleep(3000);
+    if (state.view !== "create") {
+      state.createBusy = false;
+      return;
+    }
+    try {
+      job = await api("/v1/videos/" + id);
+    } catch (error) {
+      setCreateBusy(false);
+      createError(error);
+      return;
+    }
+    if (job.status === "completed") {
+      setCreateBusy(false);
+      setCreateStatus("");
+      state.createResult = { kind: "video", url: job.file.url, filename: job.file.filename, mime: job.file.mime_type, file_id: job.file.id, model: job.model, fallback: job.ocean?.fallback, width: job.output?.width, height: job.output?.height };
+      showCreateResult(state.createResult);
+      toast(job.ocean?.fallback ? "Gemini video was unavailable, so Ocean made a local motion render" : "Video ready");
+      loadCreations();
+      return;
+    }
+    if (job.status === "failed") {
+      setCreateBusy(false);
+      setCreateStatus('<div class="create-error">' + escapeHtml(job.error?.message || "The render failed.") + "</div>");
+      return;
+    }
+    setCreateStatus('<div class="progress-line"><span class="spinner"></span><span>Rendering with Gemini Omni… ' + job.elapsed_s + "s</span></div>");
+  }
+  setCreateBusy(false);
+  setCreateStatus('<div class="create-error">The render is taking longer than expected. Check Your creations in a minute.</div>');
+}
+
+async function createVoice(prompt) {
+  setCreateBusy(true, "Recording her voice…");
+  const payload = await api("/v1/audio/speech", {
+    method: "POST",
+    body: {
+      model: "ocean-voice",
+      input: prompt,
+      voice: $("#create-voice").value,
+      instructions: $("#create-style").value.trim() || undefined,
+      format: "json",
+    },
+  });
+  setCreateBusy(false);
+  setCreateStatus("");
+  state.createResult = { kind: "audio", url: payload.url, filename: "ocean-voice.wav", mime: payload.mime_type, file_id: payload.file_id, model: payload.model };
+  showCreateResult(state.createResult);
+  toast("Voice ready");
+}
+
+async function createMusic(prompt) {
+  setCreateBusy(true, "Composing…");
+  const length = $("#create-music-hint")?.value;
+  const body = { prompt, model: "ocean-music" };
+  if (length === "short") body.seconds = 15;
+  const payload = await api("/v1/audio/music", { method: "POST", body });
+  setCreateBusy(false);
+  setCreateStatus("");
+  state.createResult = { kind: "audio", url: payload.url, filename: payload.mime_type?.includes("wav") ? "ocean-music.wav" : "ocean-music.mp3", mime: payload.mime_type, file_id: payload.file_id, model: payload.model, fallback: payload.ocean?.fallback, music: true };
+  showCreateResult(state.createResult);
+  toast(payload.ocean?.fallback ? "Hosted music was unavailable, so the local synth made this" : "Music ready");
+}
+
+async function createFile(prompt) {
+  setCreateBusy(true, "Writing the file…");
+  const format = $("#create-format").value;
+  const title = $("#create-title").value.trim();
+  const payload = await api("/v1/files/generate", { method: "POST", body: { format, prompt, title: title || undefined } });
+  setCreateBusy(false);
+  setCreateStatus("");
+  state.createResult = { kind: "file", url: payload.file.url, filename: payload.file.filename, mime: payload.file.mime_type, bytes: payload.file.bytes, format: payload.format, model: payload.label };
+  showCreateResult(state.createResult);
+  toast(payload.label + " ready");
+}
+
+function showCreateResult(result) {
+  const host = $("#create-result");
+  if (!host) return;
+  const actions = '<a class="btn sm primary" href="' + result.url + '" download="' + escapeHtml(result.filename) + '">Download</a>' +
+    '<button class="btn sm ghost" type="button" data-copy-url="' + result.url + '">Copy link</button>' +
+    '<button class="btn sm ghost" type="button" id="create-again">Change it</button>';
+  let media = "";
+  if (result.kind === "image") media = '<img class="result-media" src="' + result.url + '" alt="Generated image">';
+  else if (result.kind === "video") media = '<video class="result-media" src="' + result.url + '" controls playsinline preload="metadata"></video>';
+  else if (result.kind === "audio") media = '<audio class="result-media audio" src="' + result.url + '" controls preload="metadata"></audio>';
+  else media = '<div class="file-tile"><div class="file-icon">' + escapeHtml(fileExtension(result.filename)) + '</div><div class="file-meta"><strong>' + escapeHtml(result.filename) + "</strong><span>" + escapeHtml(result.model || "File") + " · " + formatBytes(result.bytes || 0) + "</span></div></div>";
+  const noteText = result.kind === "video"
+    ? "Local motion render: the hosted video model is not on this key's plan, so Ocean turned a generated still into a short moving clip."
+    : "Local synth: the hosted music model is not on this key's plan, so Ocean composed this track offline.";
+  const fallbackNote = result.fallback ? '<div class="create-note" style="padding:0 12px 10px">' + escapeHtml(noteText) + "</div>" : "";
+  const dims = result.width && result.height ? ' <span class="tiny muted">' + result.width + "x" + result.height + "</span>" : "";
+  host.innerHTML = '<div class="result-card">' + media + '<div class="result-bar"><span class="result-name">' + escapeHtml(result.filename) + dims + '</span><div class="result-actions">' + actions + "</div></div>" + fallbackNote + "</div>";
+  $$("[data-copy-url]", host).forEach((button) => {
+    button.addEventListener("click", () => {
+      copyText(button.dataset.copyUrl);
+      toast("Link copied");
+    });
+  });
+  $("#create-again")?.addEventListener("click", () => {
+    state.createResult = null;
+    host.innerHTML = "";
+    $("#create-prompt").focus();
+  });
+}
+
+async function loadCreations() {
+  try {
+    const payload = await api("/v1/creations?limit=24");
+    state.creations = payload.data || [];
+  } catch {
+    state.creations = [];
+  }
+  renderCreations();
+}
+
+function renderCreations() {
+  const host = $("#creations");
+  if (!host) return;
+  if (!state.creations.length) {
+    host.innerHTML = '<div class="empty creations-empty">Nothing generated with this key yet. The first thing you make shows up here.</div>';
+    return;
+  }
+  host.innerHTML = state.creations.map((item) => {
+    const badge = item.kind === "image" ? "IMG" : item.kind === "video" ? "VID" : item.kind === "audio" ? "AUD" : fileExtension(item.filename);
+    let body = "";
+    if (item.kind === "image") body = '<img loading="lazy" src="' + item.url + '" alt="' + escapeHtml(item.filename) + '">';
+    else if (item.kind === "video") body = '<video src="' + item.url + '" muted playsinline preload="metadata"></video>';
+    else body = '<div class="creation-icon">' + escapeHtml(badge) + "</div>";
+    const flag = ["image", "video", "audio"].includes(item.kind) ? '<span class="creation-badge">' + escapeHtml(badge) + "</span>" : "";
+    return '<a class="creation" href="' + item.url + '" download="' + escapeHtml(item.filename) + '" title="' + escapeHtml(item.filename) + '">' + flag + body + '<span class="creation-label">' + escapeHtml(item.filename) + "</span></a>";
+  }).join("");
+}
+
+async function renderKeysView() {
+  const container = $("#view");
+  container.innerHTML = '<div class="empty">Loading keys…</div>';
+  try {
+    const data = await api("/admin/keys");
+    state.keys = data.data || [];
+    const active = state.keys.filter((key) => key.status === "active");
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <div><h2 class="card-title">Access keys</h2><p class="card-sub">${num(active.length)} active · ${num(state.keys.length)} total. Three levels, stored as SHA-256 hashes.</p></div>
+          <button class="btn primary" id="create-key">Create access</button>
+        </div>
+        ${state.keys.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Key</th><th>Role</th><th>Limits</th><th>Last used</th><th>Status</th><th></th></tr></thead><tbody>
+          ${state.keys.map((key) => `<tr>
+            <td class="cell-strong">${escapeHtml(key.name)}</td>
+            <td class="key-prefix">${escapeHtml(key.prefix)}</td>
+            <td><span class="badge ${key.role === "admin" ? "admin" : key.role === "tester" ? "tester" : "neutral"}">${escapeHtml(roleLabel(key.role))}</span></td>
+            <td class="limits">${limitText(key.limits)}</td>
+            <td class="cell-mono">${key.lastUsedAt ? timeAgo(key.lastUsedAt) : "never"}</td>
+            <td><span class="badge ${key.status === "active" ? "ok" : "err"}">${escapeHtml(key.status)}</span></td>
+            <td><div class="actions">
+              <button class="btn sm ghost" data-link-key="${escapeHtml(key.id)}">Link</button>
+              <button class="btn sm ghost" data-edit-key="${escapeHtml(key.id)}">Edit</button>
+              <button class="btn sm ghost" data-rotate-key="${escapeHtml(key.id)}">Rotate</button>
+              <button class="btn sm danger" data-revoke-key="${escapeHtml(key.id)}">Revoke</button>
+            </div></td>
+          </tr>`).join("")}
+        </tbody></table></div>` : '<div class="empty">No keys yet. Create one to call the API.</div>'}
+      </div>
+      <div class="grid-2 mt-16">
+        <div class="card"><h2 class="card-title">Using a key</h2><p class="card-sub">Send it as a bearer token. Never put it in a URL.</p><pre class="code mt-16">curl ${PUBLIC_ORIGIN}/v1/chat/completions \\
+  -H "Authorization: Bearer ocn_live_..." \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"ocean","messages":[{"role":"user","content":"Hi"}]}'</pre></div>
+        <div class="card"><h2 class="card-title">Limits that hold</h2><p class="card-sub">Every key gets its own sliding window and daily caps.</p><ul class="muted" style="font-size:12.5px;line-height:1.8;padding-left:18px;margin:12px 0 0"><li>Requests per minute, enforced per key.</li><li>Daily request and token caps, checked before each call.</li><li>Optional model allowlist, matched against aliases and targets.</li><li>Revoke takes effect on the next request.</li></ul></div>
+      </div>
+    `;
+    $("#create-key")?.addEventListener("click", openCreateKey);
+    $$("[data-link-key]").forEach((button) => button.addEventListener("click", () => createKeyLink(button.dataset.linkKey)));
+    $$("[data-edit-key]").forEach((button) => button.addEventListener("click", () => openEditKey(button.dataset.editKey)));
+    $$("[data-rotate-key]").forEach((button) => button.addEventListener("click", () => rotateKey(button.dataset.rotateKey)));
+    $$("[data-revoke-key]").forEach((button) => button.addEventListener("click", () => revokeKey(button.dataset.revokeKey)));
+  } catch (error) {
+    container.innerHTML = `<div class="card"><h2 class="card-title">Could not load keys</h2><p class="muted">${escapeHtml(error.message)}</p></div>`;
+  }
+}
+
+function limitText(limits = {}) {
+  const parts = [];
+  parts.push((limits.rpm || 60) + "/min");
+  if (limits.dailyRequests != null) parts.push(num(limits.dailyRequests) + " req/day");
+  if (limits.dailyTokens != null) parts.push(compact(limits.dailyTokens) + " tok/day");
+  if (limits.allowedModels?.length) parts.push(limits.allowedModels.length + " models");
+  return parts.join(" · ");
+}
+
+function openCreateKey() {
+  openModal("Create an API key", `
+    <div class="form-grid">
+      <div class="field full"><label for="key-name">Name</label><input id="key-name" placeholder="e.g. iPhone shortcut" maxlength="60"></div>
+      <div class="field"><label for="key-role">Access level</label><select id="key-role"><option value="member">Member</option><option value="tester">Data tester</option><option value="admin">Admin</option></select></div>
+      <div class="field"><label for="key-rpm">Requests per minute</label><input id="key-rpm" type="number" min="1" max="6000" value="60"></div>
+      <div class="field"><label for="key-daily-req">Daily requests (blank = none)</label><input id="key-daily-req" type="number" min="0" placeholder="unlimited"></div>
+      <div class="field"><label for="key-daily-tok">Daily tokens (blank = none)</label><input id="key-daily-tok" type="number" min="0" placeholder="unlimited"></div>
+      <div class="field full"><label for="key-models">Allowed models (blank = all)</label><input id="key-models" placeholder="ocean, ocean-flash"></div>
+    </div>
+    <p class="tiny muted" style="margin-top:12px">The key is shown once. Store it in your password manager.</p>
+    <div class="modal-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="key-create-submit">Create key</button></div>
+  `);
+  $("#key-create-submit").addEventListener("click", async () => {
+    const button = $("#key-create-submit");
+    button.disabled = true;
+    try {
+      const payload = {
+        name: $("#key-name").value.trim() || "Untitled key",
+        role: $("#key-role").value,
+        limits: {
+          rpm: Number($("#key-rpm").value) || 60,
+          dailyRequests: $("#key-daily-req").value === "" ? null : Number($("#key-daily-req").value),
+          dailyTokens: $("#key-daily-tok").value === "" ? null : Number($("#key-daily-tok").value),
+          allowedModels: $("#key-models").value.trim() ? $("#key-models").value.split(",").map((value) => value.trim()).filter(Boolean) : null,
+        },
+      };
+      const result = await api("/admin/keys", { method: "POST", body: payload });
+      showNewKey(result.key, result.record);
+      renderKeysView();
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  });
+}
+
+function showNewKey(key, record) {
+  openModal("Key created", `
+    <div class="key-reveal"><p>Copy this now. It is shown once and never again.</p><code id="new-key-value">${escapeHtml(key)}</code><p>${escapeHtml(record?.name || "Key")} · ${escapeHtml(roleLabel(record?.role))}</p></div>
+    <div class="modal-actions"><button class="btn primary" data-copy="#new-key-value">Copy key</button><button class="btn ghost" data-close>Done</button></div>
+  `);
+}
+
+async function createKeyLink(id) {
+  const key = state.keys.find((item) => item.id === id);
+  try {
+    const result = await api("/admin/sessions", {
+      method: "POST",
+      body: { keyId: id, name: (key?.name || "Access") + " link", days: 30 },
+    });
+    showAccessLink(result.url, result.role);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function showAccessLink(url, role) {
+  openModal("Access link", `
+    <div class="key-reveal">
+      <p>This URL opens the console at <strong>${escapeHtml(roleLabel(role))}</strong> level with no key paste. Anyone with it has that access until you revoke it.</p>
+      <code id="access-link-value">${escapeHtml(url)}</code>
+    </div>
+    <div class="modal-actions">
+      <button class="btn primary" data-copy="#access-link-value">Copy link</button>
+      <a class="btn ghost" href="${escapeHtml(url)}" target="_blank" rel="noreferrer">Open</a>
+      <button class="btn ghost" data-close>Done</button>
+    </div>
+  `);
+}
+
+function roleBadgeClass(role) {
+  return role === "admin" ? "admin" : role === "tester" ? "tester" : "neutral";
+}
+
+function accessLinkTable() {
+  if (!state.sessions.length) {
+    return '<div class="empty">No access links yet. Create one for a phone, a teammate or a data tester.</div>';
+  }
+  return '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Level</th><th>Created</th><th>Last used</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>' +
+    state.sessions.slice(0, 20).map((session) =>
+      '<tr><td class="cell-strong">' + escapeHtml(session.name) + '</td>' +
+      '<td><span class="badge ' + roleBadgeClass(session.key?.role) + '">' + escapeHtml(roleLabel(session.key?.role)) + '</span></td>' +
+      '<td class="cell-mono">' + timeAgo(session.createdAt) + '</td>' +
+      '<td class="cell-mono">' + (session.lastUsedAt ? timeAgo(session.lastUsedAt) : "never") + '</td>' +
+      '<td class="cell-mono">' + (session.expiresAt ? new Date(session.expiresAt).toLocaleDateString() : "never") + '</td>' +
+      '<td><span class="badge ' + (session.status === "active" ? "ok" : "err") + '">' + escapeHtml(session.status) + '</span></td>' +
+      '<td><button class="btn sm danger" data-revoke-session="' + escapeHtml(session.id) + '">Revoke</button></td></tr>'
+    ).join("") + '</tbody></table></div>';
+}
+
+function openEditKey(id) {
+  const key = state.keys.find((item) => item.id === id);
+  if (!key) return;
+  openModal("Edit key", `
+    <div class="form-grid">
+      <div class="field full"><label for="edit-name">Name</label><input id="edit-name" value="${escapeHtml(key.name)}" maxlength="60"></div>
+      <div class="field"><label for="edit-role">Access level</label><select id="edit-role"><option value="member" ${key.role === "member" ? "selected" : ""}>Member</option><option value="tester" ${key.role === "tester" ? "selected" : ""}>Data tester</option><option value="admin" ${key.role === "admin" ? "selected" : ""}>Admin</option></select></div>
+      <div class="field"><label for="edit-rpm">Requests per minute</label><input id="edit-rpm" type="number" min="1" max="6000" value="${key.limits?.rpm || 60}"></div>
+      <div class="field"><label for="edit-daily-req">Daily requests</label><input id="edit-daily-req" type="number" min="0" value="${key.limits?.dailyRequests ?? ""}" placeholder="unlimited"></div>
+      <div class="field"><label for="edit-daily-tok">Daily tokens</label><input id="edit-daily-tok" type="number" min="0" value="${key.limits?.dailyTokens ?? ""}" placeholder="unlimited"></div>
+      <div class="field full"><label for="edit-models">Allowed models</label><input id="edit-models" value="${escapeHtml((key.limits?.allowedModels || []).join(", "))}" placeholder="blank = all"></div>
+    </div>
+    <div class="modal-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="edit-submit">Save</button></div>
+  `);
+  $("#edit-submit").addEventListener("click", async () => {
+    try {
+      await api("/admin/keys/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: {
+          name: $("#edit-name").value.trim(),
+          role: $("#edit-role").value,
+          limits: {
+            rpm: Number($("#edit-rpm").value) || 60,
+            dailyRequests: $("#edit-daily-req").value === "" ? null : Number($("#edit-daily-req").value),
+            dailyTokens: $("#edit-daily-tok").value === "" ? null : Number($("#edit-daily-tok").value),
+            allowedModels: $("#edit-models").value.trim() ? $("#edit-models").value.split(",").map((value) => value.trim()).filter(Boolean) : null,
+          },
+        },
+      });
+      closeModal();
+      toast("Key updated");
+      renderKeysView();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+}
+
+function rotateKey(id) {
+  const key = state.keys.find((item) => item.id === id);
+  if (!key) return;
+  confirmModal({
+    title: "Rotate key",
+    message: "A new key will be issued with the same limits, and " + key.name + " will be revoked immediately.",
+    confirmLabel: "Rotate",
+    onConfirm: async () => {
+      const result = await api("/admin/keys/" + encodeURIComponent(id) + "/rotate", { method: "POST" });
+      showNewKey(result.key, result.record);
+      renderKeysView();
+    },
+  });
+}
+
+function revokeKey(id) {
+  const key = state.keys.find((item) => item.id === id);
+  if (!key) return;
+  confirmModal({
+    title: "Revoke key",
+    message: "Any client using " + key.name + " will start getting 401s on its next request. This cannot be undone.",
+    confirmLabel: "Revoke",
+    danger: true,
+    onConfirm: async () => {
+      await api("/admin/keys/" + encodeURIComponent(id), { method: "DELETE" });
+      toast("Key revoked");
+      renderKeysView();
+    },
+  });
+}
+
+// ---------------- docs ----------------
+
+function renderDocs() {
+  const container = $("#view");
+  const base = PUBLIC_ORIGIN + "/v1";
+  const aliases = state.models.filter((model) => model.ocean?.alias || model.owned_by === "ocean");
+  const modelList = aliases.length ? aliases : (state.status?.models || []);
+  const snippets = docsSnippets(base);
+  const active = snippets[state.docsTab] || snippets.curl;
+  container.innerHTML = `
+    <div class="docs-top"><div><span class="eyebrow">Reference</span><h2>Wire it up in a minute.</h2><p>OpenAI-compatible at ${escapeHtml(base)}. Point any client at it, or use the native endpoint.</p></div><a class="btn" href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI 3.1</a></div>
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-head"><div><h2 class="card-title">Quickstart</h2><p class="card-sub">The same request in four dialects.</p></div></div>
+        <div class="snippet-tabs">${Object.keys(snippets).map((tab) => `<button class="snippet-tab ${tab === state.docsTab ? "active" : ""}" data-docs-tab="${tab}">${tab}</button>`).join("")}</div>
+        <div class="snippet-wrap"><button class="btn sm ghost copy-chip" data-copy-text="${escapeHtml(active)}">Copy</button><pre class="code">${escapeHtml(active)}</pre></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><div><h2 class="card-title">Capabilities</h2><p class="card-sub">What this endpoint actually does.</p></div></div>
+        <div class="check-row"><span>Streaming (SSE)</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>Tool / function calling</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>Vision (images, PDF, audio)</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>Uploads (photos, PDFs, Office, audio, video)</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>Image generation + edits</span><span class="badge ${state.status?.capabilities?.images ? "ok" : "warn"}">${state.status?.capabilities?.images ? "yes" : "needs a key"}</span></div>
+        <div class="check-row"><span>Video generation</span><span class="badge ${state.status?.capabilities?.video ? "ok" : "warn"}">${state.status?.capabilities?.video ? "yes" : "needs a key"}</span></div>
+        <div class="check-row"><span>Speech and music</span><span class="badge ${state.status?.capabilities?.speech ? "ok" : "warn"}">${state.status?.capabilities?.speech ? "yes" : "needs a key"}</span></div>
+        <div class="check-row"><span>Files (PDF, Word, Excel, slides, CSV, ZIP)</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>JSON object + JSON schema</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>Intellect engine (auto, deep, max)</span><span class="badge ok">adaptive</span></div>
+        <div class="check-row"><span>Reasoning effort</span><span class="badge ok">Gemini thinking levels</span></div>
+        <div class="check-row"><span>Embeddings</span><span class="badge ${state.status?.capabilities?.embeddings ? "ok" : "warn"}">${state.status?.capabilities?.embeddings ? "yes" : "needs Gemini key"}</span></div>
+        <div class="check-row"><span>Exact-match cache</span><span class="badge ok">temperature 0</span></div>
+      </section>
+    </div>
+
+    <section class="card mt-16">
+      <div class="card-head"><div><h2 class="card-title">Intellect</h2><p class="card-sub">A single call is one sample. These modes spend more inference on the requests that need it.</p></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Mode</th><th>What happens</th><th>Typical wait</th></tr></thead><tbody>
+        <tr><td class="cell-mono">instant</td><td>One fast pass. Greetings and short commands.</td><td>1-3s</td></tr>
+        <tr><td class="cell-mono">standard</td><td>One careful pass with a reasoning contract.</td><td>2-5s</td></tr>
+        <tr><td class="cell-mono">deep</td><td>A plan, a draft, an independent critique and a revision.</td><td>8-15s</td></tr>
+        <tr><td class="cell-mono"><strong>max</strong></td><td>A two- or three-draft panel, a judge, synthesis when needed and a final critique.</td><td>25-45s</td></tr>
+      </tbody></table></div>
+      <p class="tiny muted" style="margin-top:12px">Send <code>"intellect": "deep"</code> or <code>"max"</code> on any chat request, or use the <code>ocean-deep</code> and <code>ocean-ultra</code> aliases. Adaptive is the default: a local classifier climbs only when the question is hard. The response carries <code>ocean.intellect</code> with every step, and a streamed request sends each step as it finishes.</p>
+      <pre class="code">curl $OCEAN_URL/v1/chat/completions \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"ocean-ultra","intellect":"max","messages":[{"role":"user","content":"Design a fault-tolerant job queue."}]}'</pre>
+    </section>
+
+    <section class="card mt-16">
+      <div class="card-head"><div><h2 class="card-title">Endpoints</h2><p class="card-sub">Everything is bearer-authenticated except the status endpoints.</p></div></div>
+      ${endpointRow("POST", "/v1/files", "Upload a photo, PDF, audio, video or document, up to 10 MB.")}
+      ${endpointRow("GET", "/v1/files/:id/content", "Download the bytes of an uploaded file.")}
+      ${endpointRow("POST", "/v1/chat/completions", "OpenAI-compatible chat, streaming, tools, vision, JSON schema.")}
+      ${endpointRow("POST", "/v1/generate", "One-shot prompt to text. A smaller native shape.")}
+      ${endpointRow("POST", "/v1/images/generations", "Text to image, and image edits. Returns a file id and a signed URL.")}
+      ${endpointRow("POST", "/v1/audio/speech", "Text to speech. Returns audio/wav bytes, or JSON with a URL when format is json.")}
+      ${endpointRow("POST", "/v1/audio/music", "Text to music with Lyria. Returns a file and a signed URL.")}
+      ${endpointRow("POST", "/v1/videos/generations", "Start a video render. Returns 202 with a job id to poll.")}
+      ${endpointRow("GET", "/v1/videos/:id", "Poll a video render: queued, running, completed or failed.")}
+      ${endpointRow("POST", "/v1/files/generate", "Generate a real file: PDF, DOCX, XLSX, PPTX, CSV, MD, HTML, SVG, ICS or ZIP.")}
+      ${endpointRow("GET", "/v1/creations", "Everything this key has generated, with signed download URLs.")}
+      ${endpointRow("POST", "/v1/embeddings", "Text embeddings. Needs a Gemini key.")}
+      ${endpointRow("GET", "/v1/models", "Aliases plus the upstream catalog.")}
+      ${endpointRow("GET", "/v1/me", "The current key, limits and today's usage.")}
+      ${endpointRow("GET", "/v1/usage?days=14", "Daily usage for the current key.")}
+      ${endpointRow("GET", "/v1/requests?limit=50", "Recent request metadata for the current key.")}
+    </section>
+
+    <section class="card mt-16">
+      <div class="card-head"><div><h2 class="card-title">Access levels</h2><p class="card-sub">One endpoint, three jobs. The API enforces the same split.</p></div><a class="btn sm ghost" href="#/keys">Open access</a></div>
+      <div class="table-wrap"><table><thead><tr><th>Level</th><th>Can do</th><th>Cannot do</th></tr></thead><tbody>
+        <tr><td><span class="badge admin">Admin</span></td><td>Everything: keys, links, providers, settings, every request log.</td><td>—</td></tr>
+        <tr><td><span class="badge tester">Data tester</span></td><td>Call models, read its own request log, run contract tests.</td><td>Change keys, providers or links.</td></tr>
+        <tr><td><span class="badge neutral">Member</span></td><td>Call models and read its own usage.</td><td>Request logs or contract tests.</td></tr>
+      </tbody></table></div>
+      <p class="tiny muted" style="margin-top:12px">Create a key at any level, or issue an access link for it in <a href="#/settings">Settings</a>. An admin link carries the <strong>View as</strong> switch in the top bar; a member or data-tester link opens at its own level.</p>
+    </section>
+
+    <section class="card mt-16">
+      <div class="card-head"><div><h2 class="card-title">Models</h2><p class="card-sub">Aliases resolve to the best available upstream, with fallbacks.</p></div></div>
+      <div class="model-grid">
+        ${modelList.map((model) => `<div class="model-card"><h4>${escapeHtml(model.id)}</h4><p>${escapeHtml(model.description || "")}</p><div class="tags">${(model.capabilities || []).slice(0, 5).map((capability) => `<span class="badge neutral">${escapeHtml(capability)}</span>`).join("")}</div></div>`).join("")}
+      </div>
+    </section>
+
+    <section class="card mt-16">
+      <div class="card-head"><div><h2 class="card-title">Errors</h2><p class="card-sub">OpenAI-shaped, with a request id on every one.</p></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Status</th><th>Code</th><th>What it means</th></tr></thead><tbody>
+        <tr><td class="cell-mono">400</td><td class="cell-mono">invalid_request_error</td><td>The body is malformed. The message names the field.</td></tr>
+        <tr><td class="cell-mono">401</td><td class="cell-mono">invalid_api_key</td><td>Missing, revoked or expired key.</td></tr>
+        <tr><td class="cell-mono">403</td><td class="cell-mono">model_not_allowed</td><td>The key's allowlist does not include that model.</td></tr>
+        <tr><td class="cell-mono">429</td><td class="cell-mono">rate_limit_exceeded</td><td>Per-minute limit or a daily quota. Retry-After is set.</td></tr>
+        <tr><td class="cell-mono">502</td><td class="cell-mono">upstream_error</td><td>The model provider failed. The attempts array shows every try.</td></tr>
+      </tbody></table></div>
+    </section>
+  `;
+  $$("[data-docs-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.docsTab = button.dataset.docsTab;
+      renderDocs();
+    });
+  });
+}
+
+function endpointRow(method, pathname, description) {
+  return `<details class="endpoint"><summary><span class="method ${method.toLowerCase()}">${method}</span><span class="path">${escapeHtml(pathname)}</span><span class="desc">${escapeHtml(description)}</span></summary><div class="endpoint-body"><p>${escapeHtml(description)}</p><p class="tiny">Authenticate with <code>Authorization: Bearer ocn_live_...</code>. Responses are JSON unless <code>stream: true</code>, which returns SSE.</p></div></details>`;
+}
+
+function docsSnippets(base) {
+  return {
+    curl: `curl ${base}/chat/completions \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "ocean",
+    "messages": [
+      { "role": "user", "content": "Explain this API in one sentence." }
+    ]
+  }'`,
+    javascript: `const response = await fetch("${base}/chat/completions", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer ocn_live_your_key"
+  },
+  body: JSON.stringify({
+    model: "ocean",
+    messages: [{ role: "user", content: "Hello, Ocean." }]
+  })
+});
+const data = await response.json();
+console.log(data.choices[0].message.content);`,
+    python: `from openai import OpenAI
+
+client = OpenAI(
+    api_key="ocn_live_your_key",
+    base_url="${base}"
+)
+
+response = client.chat.completions.create(
+    model="ocean",
+    messages=[{"role": "user", "content": "Hello, Ocean."}]
+)
+print(response.choices[0].message.content)`,
+    files: `# 1. Upload a photo, PDF, audio clip, video or document (max 10 MB)
+curl ${base}/files \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -F "file=@receipt.jpg"
+
+# 2. Ask about it by file id
+curl ${base}/chat/completions \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "ocean",
+    "messages": [{
+      "role": "user",
+      "content": [
+        { "type": "text", "text": "What did I buy here?" },
+        { "type": "file", "file": { "file_id": "file_..." } }
+      ]
+    }]
+  }'`,
+    stream: `const response = await fetch("${base}/chat/completions", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer ocn_live_your_key"
+  },
+  body: JSON.stringify({
+    model: "ocean",
+    stream: true,
+    messages: [{ role: "user", content: "Count to five." }]
+  })
+});
+
+const reader = response.body.getReader();
+const decoder = new TextDecoder();
+let buffer = "";
+
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buffer += decoder.decode(value, { stream: true });
+  const events = buffer.split("\\n\\n");
+  buffer = events.pop();
+  for (const event of events) {
+    const line = event.split("\\n").find(l => l.startsWith("data: "));
+    if (!line) continue;
+    const data = line.slice(6);
+    if (data === "[DONE]") break;
+    const chunk = JSON.parse(data);
+    process.stdout.write(chunk.choices[0]?.delta?.content || "");
+  }
+}`,
+    tools: `const tools = [{
+  type: "function",
+  function: {
+    name: "get_weather",
+    description: "Get the current weather for a city.",
+    parameters: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"]
+    }
+  }
+}];
+
+const response = await fetch("${base}/chat/completions", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer ocn_live_your_key"
+  },
+  body: JSON.stringify({
+    model: "ocean",
+    messages: [{ role: "user", content: "Weather in Dublin?" }],
+    tools
+  })
+});
+console.log(await response.json());`,
+    generate: `# Image -> file id + signed URL
+curl ${base}/images/generations \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt":"A black ceramic mug on wet slate, morning light","size":"1024x1024"}'
+
+# Speech -> audio/wav bytes
+curl ${base}/audio/speech \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{"input":"Ocean is online.","voice":"Kore"}' --output hello.wav
+
+# Video -> 202 + job id, then poll
+curl ${base}/videos/generations \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt":"A red ball bouncing, slow motion"}'
+curl ${base}/videos/vid_... -H "Authorization: Bearer ocn_live_your_key"
+
+# File -> a real PDF, Word, Excel, slides, CSV or ZIP
+curl ${base}/files/generate \\
+  -H "Authorization: Bearer ocn_live_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{"format":"pdf","prompt":"A one page brief for a coffee startup"}'`,
+  };
+}
+
+// ---------------- settings ----------------
+
+async function renderSettingsView() {
+  const container = $("#view");
+  container.innerHTML = '<div class="empty">Loading settings…</div>';
+  try {
+    const [configData, overview, sessionData] = await Promise.all([
+      api("/admin/config"),
+      api("/admin/overview"),
+      api("/admin/sessions").catch(() => ({ data: [] })),
+    ]);
+    state.sessions = sessionData?.data || [];
+    const config = configData.config;
+    state.settings = config;
+    const providers = Object.values(config.providers || {});
+    const health = new Map((overview.providers || []).map((provider) => [provider.id, provider.health || {}]));
+    const aliases = state.models.filter((model) => model.ocean?.alias || model.owned_by === "ocean");
+    container.innerHTML = `
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Providers</h2><p class="card-sub">The relay is local; Gemini direct is one key away.</p></div></div>
+          <div class="stack">
+            ${providers.map((provider) => providerCard(provider, health.get(provider.id) || {})).join("")}
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Routing</h2><p class="card-sub">How a request finds a model.</p></div></div>
+          <div class="stack">
+            <div class="field"><label for="setting-default">Default model</label><select id="setting-default">${aliases.map((model) => `<option value="${escapeHtml(model.id)}" ${config.defaultModel === model.id ? "selected" : ""}>${escapeHtml(model.id)}</option>`).join("")}</select></div>
+            <div class="field"><label for="setting-fallbacks">Fallback chain</label><input id="setting-fallbacks" value="${escapeHtml((config.fallbacks || []).join(", "))}" placeholder="ocean-flash"><span class="hint">Comma-separated aliases or model ids. Tried in order when the primary fails.</span></div>
+            <div class="field-row">
+              <div class="field"><label for="setting-safety">Safety</label><select id="setting-safety"><option value="BLOCK_NONE" ${config.safety === "BLOCK_NONE" ? "selected" : ""}>BLOCK_NONE</option><option value="default" ${config.safety === "default" ? "selected" : ""}>Provider default</option><option value="OFF" ${config.safety === "OFF" ? "selected" : ""}>OFF</option></select></div>
+              <div class="field"><label for="setting-route">Gemini route</label><select id="setting-route"><option value="auto" ${config.route === "auto" ? "selected" : ""}>Direct if key, else relay</option><option value="relay" ${config.route === "relay" ? "selected" : ""}>Relay first</option></select></div>
+            </div>
+            <div class="check-row"><div><div class="cell-strong">Exact-match cache</div><div class="tiny muted">Only for temperature 0, non-streaming requests.</div></div><label class="switch"><input type="checkbox" id="setting-cache" ${config.cache?.enabled !== false ? "checked" : ""}><span></span></label></div>
+            <div class="field-row">
+              <div class="field"><label for="setting-ttl">Cache TTL (seconds)</label><input id="setting-ttl" type="number" min="0" max="86400" value="${config.cache?.ttlSeconds ?? 300}"></div>
+              <div class="field"><label for="setting-max">Cache entries</label><input id="setting-max" type="number" min="1" max="5000" value="${config.cache?.maxEntries ?? 200}"></div>
+            </div>
+            <div class="check-row"><div><div class="cell-strong">Log prompt text</div><div class="tiny muted">Off by default. Metadata is always kept.</div></div><label class="switch"><input type="checkbox" id="setting-log" ${config.logPrompts ? "checked" : ""}><span></span></label></div>
+            <div class="check-row"><div><div class="cell-strong">Free image fallback</div><div class="tiny muted">When Gemini image quota is out, try the free renderer.</div></div><label class="switch"><input type="checkbox" id="setting-image-fallback" ${config.media?.imageFallback !== false ? "checked" : ""}><span></span></label></div>
+            <div class="check-row"><div><div class="cell-strong">Local music fallback</div><div class="tiny muted">Compose a track on this server when Lyria is unavailable.</div></div><label class="switch"><input type="checkbox" id="setting-music-fallback" ${config.media?.musicFallback !== false ? "checked" : ""}><span></span></label></div>
+            <div class="check-row"><div><div class="cell-strong">Local motion fallback</div><div class="tiny muted">Turn a still into a short clip when Gemini video is unavailable.</div></div><label class="switch"><input type="checkbox" id="setting-video-fallback" ${config.media?.videoFallback !== false ? "checked" : ""}><span></span></label></div>
+            <div class="field"><label for="setting-fallback-token">Pollinations token (optional)</label><input id="setting-fallback-token" placeholder="${config.media?.fallbackToken ? "configured — paste a new token to replace" : "paste a token for unlimited fallback images"}" autocomplete="off" spellcheck="false"><span class="hint">The free renderer allows one image every 45 seconds. A token lifts that limit.</span></div>
+            <div class="row wrap" style="gap:8px"><button class="btn primary" id="save-routing">Save routing</button><button class="btn ghost" id="save-media">Save media fallbacks</button></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="grid-2 mt-16">
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Maintenance</h2><p class="card-sub">Small levers for a long-lived endpoint.</p></div></div>
+          <div class="row wrap">
+            <button class="btn" id="clear-cache">Clear cache</button>
+            <button class="btn" id="refresh-catalogs">Refresh model catalog</button>
+            <button class="btn" id="export-usage">Export usage</button>
+          </div>
+          <p class="tiny muted" style="margin-top:12px">Usage is written as NDJSON in <code>data/usage.ndjson</code>. Prompt text is only included when logging is on.</p>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><h2 class="card-title">Server</h2><p class="card-sub">What is running right now.</p></div></div>
+          <div class="check-row"><span>Version</span><span class="mono tiny">${escapeHtml(overview.server?.version || "")}</span></div>
+          <div class="check-row"><span>Node</span><span class="mono tiny">${escapeHtml(overview.server?.node || "")}</span></div>
+          <div class="check-row"><span>Uptime</span><span class="mono tiny">${num(overview.server?.uptime_s || 0)}s</span></div>
+          <div class="check-row"><span>Base URL</span><span class="mono tiny">${escapeHtml(PUBLIC_ORIGIN + "/v1")}</span></div>
+          <div class="check-row"><span>Keys</span><span class="mono tiny">${num(overview.keys?.active || 0)} active</span></div>
+        </section>
+      </div>
+
+      <section class="card mt-16">
+        <div class="card-head">
+          <div><h2 class="card-title">Access links</h2><p class="card-sub">A URL that opens the console signed in. It carries its key's level; revoke it here anytime.</p></div>
+          <button class="btn primary" id="new-admin-link">New admin link</button>
+        </div>
+        ${accessLinkTable()}
+      </section>
+
+      <section class="card danger-zone mt-16">
+        <div class="card-head"><div><h2 class="card-title">Danger zone</h2><p class="card-sub">Rotate the admin key if it has ever been pasted somewhere public.</p></div></div>
+        <button class="btn danger" id="rotate-admin">Rotate my admin key</button>
+      </section>
+    `;
+    wireSettings(config);
+  } catch (error) {
+    container.innerHTML = `<div class="card"><h2 class="card-title">Could not load settings</h2><p class="muted">${escapeHtml(error.message)}</p></div>`;
+  }
+}
+
+function providerCard(provider, health) {
+  const isRelay = provider.id === "relay";
+  return `<div class="provider-card" data-provider="${escapeHtml(provider.id)}">
+    <div class="provider-head">
+      <div><h3>${escapeHtml(provider.label || providerName(provider.id))}</h3><p>${isRelay ? "Local Superbot relay · auto-detected" : escapeHtml(provider.baseUrl || "")}</p></div>
+      <span class="badge ${provider.configured ? "ok" : "err"}">${provider.configured ? "Connected" : "No key"}</span>
+    </div>
+    <div class="provider-body">
+      <div class="field"><label>Base URL</label><input data-provider-base value="${escapeHtml(provider.baseUrl || "")}" ${isRelay ? "" : ""}></div>
+      <div class="field"><label>API key</label><input data-provider-key type="password" placeholder="${provider.configured ? "configured — paste a new key to replace" : "paste key"}" autocomplete="off" spellcheck="false"></div>
+      <div class="provider-actions">
+        <button class="btn sm primary" data-provider-save="${escapeHtml(provider.id)}">Save</button>
+        <button class="btn sm ghost" data-provider-test="${escapeHtml(provider.id)}">Test</button>
+        ${provider.configured && !isRelay ? `<button class="btn sm danger" data-provider-clear="${escapeHtml(provider.id)}">Remove key</button>` : ""}
+        <span class="tiny muted" style="margin-left:auto">${health?.last_error ? escapeHtml(truncate(health.last_error, 42)) : health?.ok ? "healthy" : ""}</span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function wireSettings(config) {
+  $$("[data-provider-save]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.providerSave;
+      const card = button.closest("[data-provider]");
+      const key = $("[data-provider-key]", card).value.trim();
+      const baseUrl = $("[data-provider-base]", card).value.trim();
+      const body = { baseUrl };
+      if (key) body.apiKey = key;
+      try {
+        await api("/admin/providers/" + encodeURIComponent(id), { method: "POST", body });
+        toast(providerName(id) + " saved");
+        renderSettingsView();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+  });
+  $$("[data-provider-test]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.providerTest;
+      button.disabled = true;
+      try {
+        const result = await api("/admin/providers/" + encodeURIComponent(id) + "/test", { method: "POST" });
+        toast(result.ok ? providerName(id) + ": " + num(result.models) + " models in " + num(result.latency_ms) + "ms" : providerName(id) + ": " + result.error);
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+  $$("[data-provider-clear]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.providerClear;
+      confirmModal({
+        title: "Remove " + providerName(id) + " key",
+        message: "The key is deleted from disk. Requests will fall back to the relay.",
+        confirmLabel: "Remove",
+        danger: true,
+        onConfirm: async () => {
+          await api("/admin/providers/" + encodeURIComponent(id), { method: "POST", body: { apiKey: "" } });
+          toast("Key removed");
+          renderSettingsView();
+        },
+      });
+    });
+  });
+  $("#save-routing")?.addEventListener("click", async () => {
+    try {
+      const config = await api("/admin/config", {
+        method: "PATCH",
+        body: {
+          defaultModel: $("#setting-default").value,
+          fallbacks: $("#setting-fallbacks").value.split(",").map((value) => value.trim()).filter(Boolean),
+          safety: $("#setting-safety").value,
+          route: $("#setting-route").value,
+          cache: {
+            enabled: $("#setting-cache").checked,
+            ttlSeconds: Number($("#setting-ttl").value),
+            maxEntries: Number($("#setting-max").value),
+          },
+          logPrompts: $("#setting-log").checked,
+        },
+      });
+      state.settings = config.config;
+      toast("Routing saved");
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("#save-media")?.addEventListener("click", async () => {
+    try {
+      const media = {
+        imageFallback: $("#setting-image-fallback").checked,
+        musicFallback: $("#setting-music-fallback").checked,
+        videoFallback: $("#setting-video-fallback").checked,
+      };
+      const token = $("#setting-fallback-token").value.trim();
+      if (token) media.fallbackToken = token;
+      const config = await api("/admin/config", { method: "PATCH", body: { media } });
+      state.settings = config.config;
+      toast("Media fallbacks saved");
+      renderSettingsView();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("#clear-cache")?.addEventListener("click", async () => {
+    await api("/admin/cache/clear", { method: "POST" });
+    toast("Cache cleared");
+  });
+  $("#refresh-catalogs")?.addEventListener("click", async () => {
+    const result = await api("/admin/catalogs/refresh", { method: "POST" });
+    toast("Catalog refreshed: " + Object.values(result.catalogs || {}).reduce((a, b) => a + b, 0) + " models");
+  });
+  $("#export-usage")?.addEventListener("click", async () => {
+    try {
+      const response = await fetch("/admin/usage/export", { headers: { authorization: "Bearer " + state.key } });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "ocean-usage.ndjson";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $("#new-admin-link")?.addEventListener("click", async () => {
+    try {
+      const result = await api("/admin/sessions", { method: "POST", body: { name: "Admin link", days: 90 } });
+      showAccessLink(result.url, result.role);
+      renderSettingsView();
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  $$("[data-revoke-session]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const session = state.sessions.find((item) => item.id === button.dataset.revokeSession);
+      confirmModal({
+        title: "Revoke access link",
+        message: (session?.name || "This link") + " stops working on the next request. This cannot be undone.",
+        confirmLabel: "Revoke",
+        danger: true,
+        onConfirm: async () => {
+          await api("/admin/sessions/" + encodeURIComponent(button.dataset.revokeSession), { method: "DELETE" });
+          toast("Access link revoked");
+          renderSettingsView();
+        },
+      });
+    });
+  });
+  $("#rotate-admin")?.addEventListener("click", () => {
+    confirmModal({
+      title: "Rotate admin key",
+      message: "A new admin key will be issued and this one will stop working. Every device using it needs the new key.",
+      confirmLabel: "Rotate",
+      danger: true,
+      onConfirm: async () => {
+        const result = await api("/admin/keys/" + encodeURIComponent(state.me.key.id) + "/rotate", { method: "POST" });
+        showNewKey(result.key, result.record);
+        state.key = result.key;
+        localStorage.setItem(STORAGE_KEY, result.key);
+        const me = await api("/v1/me", { key: result.key });
+        state.me = me;
+        showShell();
+      },
+    });
+  });
+}
+
+// ---------------- data ----------------
+
+async function loadModels() {
+  try {
+    const data = await api("/v1/models");
+    state.models = data.data || [];
+  } catch {
+    state.models = [];
+  }
+}
+
+// ---------------- helpers ----------------
+
+async function api(path, { method = "GET", body, key = state.key } = {}) {
+  const response = await fetch(path, {
+    method,
+    headers: {
+      authorization: "Bearer " + key,
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  let payload = null;
+  try { payload = text ? JSON.parse(text) : null; } catch { payload = text; }
+  if (!response.ok) {
+    throw new ApiError(payload?.error?.message || "HTTP " + response.status, response.status, payload);
+  }
+  return payload;
+}
+
+let lastFocused = null;
+function focusable(root) {
+  return $$('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])', root)
+    .filter((element) => element.offsetParent !== null || element === document.activeElement);
+}
+function openOverlay(element, opener) {
+  lastFocused = opener || document.activeElement;
+  element.hidden = false;
+  document.body.style.overflow = "hidden";
+  const first = focusable(element)[0];
+  if (first) first.focus({ preventScroll: true });
+  element.addEventListener("keydown", trapOverlayFocus);
+  element.addEventListener("click", overlayBackdropClose);
+}
+function closeOverlay(element) {
+  element.hidden = true;
+  document.body.style.overflow = "";
+  element.removeEventListener("keydown", trapOverlayFocus);
+  element.removeEventListener("click", overlayBackdropClose);
+  if (lastFocused && document.contains(lastFocused)) lastFocused.focus({ preventScroll: true });
+  lastFocused = null;
+}
+function trapOverlayFocus(event) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeOverlay(event.currentTarget);
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const items = focusable(event.currentTarget);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+function overlayBackdropClose(event) {
+  const target = event.target;
+  if (target.classList.contains("modal-backdrop") || target.classList.contains("sheet-backdrop") || target.hasAttribute("data-more-close") || target.hasAttribute("data-close")) {
+    closeOverlay(event.currentTarget);
+  }
+}
+function openModal(title, html) {
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  $$("#modal [data-close]").forEach((element) => element.addEventListener("click", () => closeOverlay($("#modal"))));
+  openOverlay($("#modal"), document.activeElement);
+}
+
+function closeModal() {
+  closeOverlay($("#modal"));
+}
+function buildMoreSheet() {
+  const grid = $("#more-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
+  $$("#tabbar [data-secondary]").forEach((source) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "more-item";
+    item.innerHTML = source.innerHTML;
+    item.addEventListener("click", () => {
+      closeMoreSheet();
+      setView(source.dataset.view);
+    });
+    grid.appendChild(item);
+  });
+  const install = document.createElement("a");
+  install.className = "more-item";
+  install.href = "/install";
+  install.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 18v2h16v-2"/></svg><span>Install app</span>';
+  grid.appendChild(install);
+}
+function openMoreSheet() {
+  openOverlay($("#more-sheet"), $("#tab-more"));
+}
+function closeMoreSheet() {
+  closeOverlay($("#more-sheet"));
+}
+function wireScrollHeader() {
+  const header = $(".topbar");
+  const scroller = $("#view");
+  if (!header) return;
+  const update = () => {
+    const y = (scroller ? scroller.scrollTop : 0) || window.scrollY || 0;
+    header.classList.toggle("scrolled", y > 8);
+  };
+  scroller?.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("scroll", update, { passive: true });
+  update();
+}
+
+function confirmModal({ title, message, confirmLabel = "Confirm", danger = false, onConfirm }) {
+  openModal(title, `<p>${escapeHtml(message)}</p><div class="modal-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" id="confirm-action">${escapeHtml(confirmLabel)}</button></div>`);
+  $("#confirm-action").addEventListener("click", async () => {
+    const button = $("#confirm-action");
+    button.disabled = true;
+    try {
+      await onConfirm();
+      closeModal();
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  });
+}
+
+function toast(message) {
+  const element = $("#toast");
+  element.textContent = message;
+  element.classList.add("on");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => element.classList.remove("on"), 3200);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[character]));
+}
+
+function markdown(text) {
+  let html = escapeHtml(text || "");
+  const blocks = [];
+  html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, language, code) => {
+    blocks.push("<pre><code>" + code.replace(/^\n+|\n+$/g, "") + "</code></pre>");
+    return "\u0000" + (blocks.length - 1) + "\u0000";
+  });
+  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  html = html.split(/\n{2,}/).map((paragraph) => "<p>" + paragraph.replace(/\n/g, "<br>") + "</p>").join("");
+  html = html.replace(/\u0000(\d+)\u0000/g, (_, index) => blocks[Number(index)]);
+  return html;
+}
+
+function safeParse(value) {
+  try { return JSON.parse(value || "{}"); } catch { return {}; }
+}
+
+function truncate(value, length) {
+  const text = String(value ?? "");
+  return text.length > length ? text.slice(0, length - 1) + "…" : text;
+}
+
+function compact(value) {
+  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(Number(value) || 0);
+}
+
+function num(value) {
+  return new Intl.NumberFormat("en").format(Number(value) || 0);
+}
+
+function money(value) {
+  const number = Number(value) || 0;
+  return number >= 1 ? "$" + number.toFixed(2) : "$" + number.toFixed(4);
+}
+
+function clock(iso) {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function timeAgo(iso) {
+  if (!iso) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (seconds < 60) return seconds + "s ago";
+  if (seconds < 3600) return Math.round(seconds / 60) + "m ago";
+  if (seconds < 86400) return Math.round(seconds / 3600) + "h ago";
+  return Math.round(seconds / 86400) + "d ago";
+}
+
+window.__ocean = { state, authenticate, setView, openMoreSheet, closeMoreSheet };
+
+function providerName(id) {
+  return { relay: "Superbot relay", gemini: "Google Gemini", openai: "OpenAI", openrouter: "OpenRouter", groq: "Groq" }[id] || id;
+}

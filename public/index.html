@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <meta name="description" content="OCEAN AI - your own AI endpoint for chat, voice, images up to 8K, video, music and files. Built and owned by a.p (Ash).">
+  <meta name="author" content="a.p (Ash)">
+  <link rel="canonical" href="https://oceangm.shop">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ocean AI">
+  <meta property="og:url" content="https://oceangm.shop">
+  <meta property="og:title" content="OCEAN AI">
+  <meta property="og:description" content="Your own OpenAI-compatible AI endpoint: chat, voice, images, video and documents, behind one key you own.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Ocean">
+  <title>OCEAN AI</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css?v=20261208i">
+  <link rel="stylesheet" href="/ocean.css?v=20261208i">
+</head>
+<body>
+  <a class="skip-link" href="#view">Skip to content</a>
+
+  <div id="boot" class="boot">
+    <div class="boot-mark">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </div>
+    <p>Initialising neural link…</p>
+  </div>
+
+  <div id="login" class="login" hidden>
+    <div class="login-main">
+      <div class="login-card">
+        <div class="brand-lockup">
+          <span class="brand-mark">
+            <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+          </span>
+          <span class="brand-word">OCEAN <em>AI</em></span>
+        </div>
+        <h1>Your model endpoint.</h1>
+        <p class="lede">Your own AI endpoint: chat, voice, images, video and documents, behind one key you own. Streaming, tools, vision and structured output, with no vendor console and no monthly fee.</p>
+        <form id="login-form" novalidate>
+          <label for="login-key">API key</label>
+          <div class="login-row">
+            <input id="login-key" type="password" placeholder="ocn_live_… or ses_…" autocomplete="off" spellcheck="false" aria-describedby="login-error">
+            <button class="btn primary" type="submit">Connect</button>
+          </div>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </form>
+        <div class="login-foot">
+          <span id="login-status" class="status-line"><span class="dot wait"></span>Checking the endpoint…</span>
+          <a href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI</a>
+        </div>
+      </div>
+      <p class="login-hint">Paste a key, or open an access link from the console to sign in without one. First run? The admin key is written to <code>data/ADMIN_KEY.txt</code> on the server.</p>
+      <p class="login-owner">Designed, built and owned by <strong>a.p (Ash)</strong>. <a href="https://oceangm.shop">oceangm.shop</a> · <a href="mailto:OceanGMAI@oceangm.shop">OceanGMAI@oceangm.shop</a></p>
+    </div>
+    <div class="login-aside" aria-hidden="true">
+      <div class="aside-card">
+        <div class="aside-top"><span class="live-dot"></span><span>Endpoint live</span><span class="mono" id="aside-version">v1.0.0</span></div>
+        <div class="aside-rows">
+          <div><span>Chat</span><strong>OpenAI-compatible</strong></div>
+          <div><span>Reasoning</span><strong>Gemini 4 Carbon</strong></div>
+          <div><span>Streaming</span><strong>SSE, first-token fast</strong></div>
+          <div><span>Tools</span><strong>Function calling</strong></div>
+          <div><span>Vision</span><strong>Images, audio, PDF</strong></div>
+          <div><span>Generate</span><strong>Images, video, voice, files</strong></div>
+        </div>
+        <div class="aside-code">
+          <div class="aside-code-head"><span>POST</span><span>/v1/chat/completions</span></div>
+          <pre><code>{
+  "model": "ocean",
+  "messages": [
+    { "role": "user",
+      "content": "Build me a plan." }
+  ],
+  "stream": true
+}</code></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="shell" class="shell" hidden>
+    <aside class="rail">
+      <div class="rail-brand">
+        <span class="brand-mark small">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+        </span>
+        <div><strong>OCEAN</strong><span>AI</span></div>
+      </div>
+      <nav class="rail-nav" id="rail-nav">
+        <button class="nav-item" data-view="overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="playground">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/><path d="M17 14l3 3-3 3"/></svg>
+          <span>Playground</span>
+        </button>
+        <a class="nav-item" href="/talk">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="10" rx="3"/><path d="M6 11a6 6 0 0 0 12 0"/><path d="M12 17v4"/></svg>
+          <span>Talk</span>
+        </a>
+        <a class="nav-item" href="/muse">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-4 3v-3H4z"/><path d="M8 9h8M8 12h5"/></svg>
+          <span>Muse</span>
+        </a>
+        <a class="nav-item" href="/studio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>
+          <span>Studio</span>
+        </a>
+        <button class="nav-item" data-view="create">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16.5l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg>
+          <span>Create</span>
+        </button>
+        <button class="nav-item" data-view="data">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h8"/><circle cx="18" cy="18" r="2.4"/></svg>
+          <span>Data</span>
+        </button>
+        <button class="nav-item" data-view="keys">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/></svg>
+          <span>Access</span>
+        </button>
+        <button class="nav-item" data-view="docs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5V5.5M8 7h8M8 11h6"/></svg>
+          <span>Docs</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+          <span>Settings</span>
+        </button>
+        <a class="nav-item" href="/install.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 18v2h16v-2"/></svg>
+          <span>Install app</span>
+        </a>
+      </nav>
+      <div class="rail-foot">
+        <div class="rail-status"><span class="dot" id="rail-dot"></span><span id="rail-status-text">Checking…</span></div>
+        <div class="rail-key" id="rail-key"></div>
+        <div class="rail-owner">Owned by <strong>a.p (Ash)</strong> · <a href="mailto:OceanGMAI@oceangm.shop" title="oceangm.shop">OceanGMAI</a></div>
+        <button class="nav-item ghost" id="logout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>
+          <span>Sign out</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="page-title">Overview</h1>
+          <p id="page-sub">Everything at a glance.</p>
+        </div>
+        <div class="topbar-right">
+          <div class="access-switch" id="access-switch" role="group" aria-label="View the console as an access level" hidden></div>
+          <button class="endpoint-pill" id="endpoint-copy" title="Copy the base URL">
+            <span class="mono" id="endpoint-url">…</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+          </button>
+          <a class="icon-btn" href="/install.html" aria-label="Install the app" title="Install Ocean" style="display:inline-grid">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 18v2h16v-2"/></svg>
+          </a>
+          <span class="live-pill"><span class="dot"></span>Live</span>
+        </div>
+      </header>
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+
+    <nav class="tabbar" id="tabbar">
+      <button data-view="overview" class="tab-item active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Home</span></button>
+      <button data-view="playground" class="tab-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span>Play</span></button>
+      <a href="/talk" class="tab-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="10" rx="3"/><path d="M6 11a6 6 0 0 0 12 0"/><path d="M12 17v4"/></svg><span>Talk</span></a>
+      <a href="/muse" class="tab-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-4 3v-3H4z"/><path d="M8 9h8M8 12h5"/></svg><span>Muse</span></a>
+      <a href="/studio" class="tab-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg><span>Studio</span></a>
+      <button data-view="create" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16.5l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg><span>Create</span></button>
+      <button data-view="data" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h8"/><circle cx="18" cy="18" r="2.4"/></svg><span>Data</span></button>
+      <button data-view="keys" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/></svg><span>Access</span></button>
+      <button data-view="docs" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/></svg><span>Docs</span></button>
+      <button data-view="settings" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span>Settings</span></button>
+      <button type="button" class="tab-item" id="tab-more" aria-haspopup="dialog" aria-controls="more-sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span>More</span></button>
+    </nav>
+  </div>
+
+  <div id="more-sheet" class="sheet" hidden>
+    <div class="sheet-backdrop" data-more-close></div>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="more-title">
+      <header class="sheet-head">
+        <h2 id="more-title">More</h2>
+        <button class="icon-btn" type="button" data-more-close aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+      <div class="sheet-body">
+        <div class="more-grid" id="more-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="modal-head">
+        <h2 id="modal-title">Title</h2>
+        <button class="icon-btn" id="modal-close" aria-label="Close" data-close>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script type="module" src="/app.js?v=20261208i"></script>
+</body>
+</html>

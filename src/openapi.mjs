@@ -1,0 +1,993 @@
+export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
+  const modelRef = { $ref: "#/components/schemas/Model" };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "OCEAN AI",
+      version: "1.0.0",
+      description:
+        "Your own Gemini 4-class model endpoint: OpenAI-compatible chat completions with streaming, tool calls, vision, structured output, media generation and native Gemini reasoning controls. Built and owned by a.p (Ash).",
+      contact: { name: "a.p (Ash)", url: "https://oceangm.shop", email: "OceanGMAI@oceangm.shop" },
+    },
+    servers: [{ url: baseUrl }],
+    security: [{ bearerAuth: [] }],
+    tags: [
+      { name: "Models" },
+      { name: "Chat" },
+      { name: "Files" },
+      { name: "Embeddings" },
+      { name: "Generate" },
+      { name: "Music" },
+      { name: "Web" },
+      { name: "Agent" },
+      { name: "Account" },
+      { name: "Admin" },
+    ],
+    paths: {
+      "/v1/models": {
+        get: {
+          tags: ["Models"],
+          summary: "List models",
+          operationId: "listModels",
+          responses: {
+            200: {
+              description: "Every OCEAN alias plus the upstream catalog.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      object: { type: "string", const: "list" },
+                      data: { type: "array", items: modelRef },
+                    },
+                  },
+                },
+              },
+            },
+            401: { $ref: "#/components/responses/Unauthorized" },
+          },
+        },
+      },
+      "/v1/chat/completions": {
+        post: {
+          tags: ["Chat"],
+          summary: "Create a chat completion",
+          description:
+            "OpenAI-compatible. Send stream: true for SSE chunks. Tools, vision, JSON schema, reasoning_effort and intellect are supported. intellect=auto spends more inference on hard requests; deep and max run a multi-pass deliberation before answering. Set temperature: 0 to enable exact-match caching.",
+          operationId: "chatCompletions",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/ChatRequest" } },
+            },
+          },
+          responses: {
+            200: {
+              description: "A completion, or an SSE stream when stream is true.",
+              content: {
+                "application/json": { schema: { $ref: "#/components/schemas/ChatResponse" } },
+                "text/event-stream": {
+                  schema: { type: "string" },
+                  example:
+                    'data: {"id":"chatcmpl-...","object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello"}}]}\n\ndata: [DONE]\n\n',
+                },
+              },
+            },
+            400: { $ref: "#/components/responses/BadRequest" },
+            401: { $ref: "#/components/responses/Unauthorized" },
+            429: { $ref: "#/components/responses/RateLimited" },
+          },
+        },
+      },
+      "/v1/embeddings": {
+        post: {
+          tags: ["Embeddings"],
+          summary: "Create embeddings",
+          description: "Needs a Gemini API key. The local relay does not expose embeddings.",
+          operationId: "embeddings",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["input"],
+                  properties: {
+                    model: { type: "string", default: "ocean-embed" },
+                    input: {
+                      oneOf: [
+                        { type: "string" },
+                        { type: "array", items: { type: "string" }, maxItems: 100 },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "Embedding vectors.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      object: { type: "string" },
+                      data: { type: "array", items: { type: "object" } },
+                      model: { type: "string" },
+                      usage: { $ref: "#/components/schemas/Usage" },
+                    },
+                  },
+                },
+              },
+            },
+            501: { description: "No embedding provider is configured." },
+          },
+        },
+      },
+      "/v1/generate": {
+        post: {
+          tags: ["Chat"],
+          summary: "One-shot generation",
+          description: "A smaller native endpoint: send a prompt, get text. No OpenAI envelope.",
+          operationId: "generate",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    prompt: { type: "string" },
+                    system: { type: "string" },
+                    model: { type: "string", default: "ocean" },
+                    images: { type: "array", items: { type: "string", format: "uri" } },
+                    json_schema: { type: "object", additionalProperties: true },
+                    temperature: { type: "number", minimum: 0, maximum: 2 },
+                    max_tokens: { type: "integer", minimum: 1 },
+                    reasoning_effort: { $ref: "#/components/schemas/ReasoningEffort" },
+                    intellect: {
+                      type: "string",
+                      enum: ["auto", "instant", "standard", "deep", "max"],
+                      default: "auto",
+                    },
+                  },
+                  required: ["prompt"],
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "The generated text.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      object: { type: "string", const: "ocean.generation" },
+                      model: { type: "string" },
+                      text: { type: "string" },
+                      usage: { $ref: "#/components/schemas/Usage" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/v1/files": {
+        post: {
+          tags: ["Files"],
+          summary: "Upload a file",
+          description:
+            "Send multipart/form-data with a field named file, or a raw body with x-filename. Up to 10 MB. Photos, PDFs, audio, video, text files and Word, PowerPoint or Excel documents are accepted. The returned id goes in a message as {\"type\":\"file\",\"file\":{\"file_id\":\"...\"}}.",
+          operationId: "uploadFile",
+          requestBody: {
+            required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    file: { type: "string", format: "binary" },
+                    purpose: { type: "string", default: "assistant" },
+                  },
+                  required: ["file"],
+                },
+              },
+              "application/octet-stream": { schema: { type: "string", format: "binary" } },
+            },
+          },
+          responses: {
+            201: {
+              description: "The stored file.",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/File" } } },
+            },
+            400: { $ref: "#/components/responses/BadRequest" },
+            401: { $ref: "#/components/responses/Unauthorized" },
+            413: { description: "The file is larger than 10 MB." },
+            415: { description: "Ocean cannot read that file type." },
+          },
+        },
+        get: {
+          tags: ["Files"],
+          summary: "List files",
+          description: "Files uploaded by this key, newest first. Admin keys see every file.",
+          operationId: "listFiles",
+          responses: {
+            200: {
+              description: "A list of file objects.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      object: { type: "string", const: "list" },
+                      data: { type: "array", items: { $ref: "#/components/schemas/File" } },
+                      has_more: { type: "boolean" },
+                    },
+                  },
+                },
+              },
+            },
+            401: { $ref: "#/components/responses/Unauthorized" },
+          },
+        },
+      },
+      "/v1/files/{id}": {
+        get: {
+          tags: ["Files"],
+          summary: "One file's metadata",
+          operationId: "getFile",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            200: { description: "The file object.", content: { "application/json": { schema: { $ref: "#/components/schemas/File" } } } },
+            404: { description: "No such file, or it belongs to another key." },
+          },
+        },
+        delete: {
+          tags: ["Files"],
+          summary: "Delete a file",
+          operationId: "deleteFile",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Deleted." }, 404: { description: "No such file." } },
+        },
+      },
+      "/v1/files/{id}/content": {
+        get: {
+          tags: ["Files"],
+          summary: "The file's bytes",
+          operationId: "fileContent",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: {
+            200: { description: "The raw file.", content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+            404: { description: "No such file." },
+          },
+        },
+      },
+      "/v1/me": {
+        get: {
+          tags: ["Account"],
+          summary: "The current key, its limits and today's usage",
+          operationId: "me",
+          responses: { 200: { description: "Key metadata." }, 401: { $ref: "#/components/responses/Unauthorized" } },
+        },
+      },
+      "/v1/usage": {
+        get: {
+          tags: ["Account"],
+          summary: "Usage for this key",
+          operationId: "usage",
+          parameters: [
+            { name: "days", in: "query", schema: { type: "integer", minimum: 1, maximum: 90, default: 14 } },
+          ],
+          responses: { 200: { description: "Daily usage series." } },
+        },
+      },
+      "/v1/requests": {
+        get: {
+          tags: ["Account"],
+          summary: "Recent request metadata for this key",
+          description: "Your own calls only. Prompt text appears only when the admin turns on prompt logging.",
+          operationId: "requests",
+          parameters: [
+            { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } },
+          ],
+          responses: { 200: { description: "Newest first." }, 401: { $ref: "#/components/responses/Unauthorized" } },
+        },
+      },
+      "/admin/sessions": {
+        get: {
+          tags: ["Admin"],
+          summary: "Access links",
+          operationId: "listSessions",
+          responses: { 200: { description: "Every link, with its key and status." }, 403: { $ref: "#/components/responses/Forbidden" } },
+        },
+        post: {
+          tags: ["Admin"],
+          summary: "Create an access link",
+          description: "Returns a URL that opens the console signed in as the link's key. Optional keyId issues the link for another key. Optional days is 1 to 365 (default 30).",
+          operationId: "createSession",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string", maxLength: 60 },
+                    keyId: { type: "string" },
+                    days: { type: "integer", minimum: 1, maximum: 365, default: 30 },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: "The link and its token." }, 403: { $ref: "#/components/responses/Forbidden" } },
+        },
+      },
+      "/admin/sessions/{id}": {
+        delete: {
+          tags: ["Admin"],
+          summary: "Revoke an access link",
+          operationId: "revokeSession",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Revoked." }, 404: { description: "No such link." } },
+        },
+      },
+      "/admin/overview": {
+        get: {
+          tags: ["Admin"],
+          summary: "Everything the console needs",
+          operationId: "adminOverview",
+          responses: {
+            200: { description: "Providers, usage, keys and recent requests." },
+            403: { $ref: "#/components/responses/Forbidden" },
+          },
+        },
+      },
+      "/v1/images/generations": {
+        post: {
+          tags: ["Generate"],
+          summary: "Generate or edit an image",
+          operationId: "generateImage",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["prompt"],
+                  properties: {
+                    prompt: { type: "string" },
+                    model: { type: "string", default: "ocean-image", enum: ["ocean-image", "ocean-image-fast"] },
+                    size: { type: "string", description: "1024x1024, 1536x1024, 1024x1536, an aspect like 16:9, or 8k for a 7680-pixel WebP export." },
+                    n: { type: "integer", minimum: 1, maximum: 4 },
+                    image: { type: "string", description: "A file id, a data URI or an https URL to edit." },
+                    response_format: { type: "string", enum: ["url", "b64_json"], default: "url" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "Generated images, each with a file id and a signed URL.",
+              content: { "application/json": { schema: { type: "object", properties: { created: { type: "integer" }, model: { type: "string" }, data: { type: "array", items: { type: "object" } } } } } },
+            },
+            400: { $ref: "#/components/responses/BadRequest" },
+            429: { description: "The provider's media quota is exhausted. The error carries retry_after." },
+          },
+        },
+      },
+      "/v1/audio/speech": {
+        post: {
+          tags: ["Generate"],
+          summary: "Text to speech",
+          operationId: "generateSpeech",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["input"],
+                  properties: {
+                    input: { type: "string", maxLength: 4000 },
+                    model: { type: "string", default: "ocean-voice" },
+                    voice: { type: "string", default: "Kore" },
+                    instructions: { type: "string", description: "A style prompt, e.g. warm and confident." },
+                    format: { type: "string", enum: ["wav", "json"], default: "wav" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "Audio bytes, or JSON with a signed URL when format is json.",
+              content: { "audio/wav": { schema: { type: "string", format: "binary" } }, "application/json": { schema: { type: "object" } } },
+            },
+            400: { $ref: "#/components/responses/BadRequest" },
+          },
+        },
+      },
+      "/v1/audio/music": {
+        post: {
+          tags: ["Generate"],
+          summary: "Generate music",
+          operationId: "generateMusic",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", required: ["prompt"], properties: { prompt: { type: "string" }, model: { type: "string", default: "ocean-music" } } } } },
+          },
+          responses: { 201: { description: "A generated track with a signed URL." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/music/theory": {
+        post: {
+          tags: ["Music"],
+          summary: "Spell a scale and its diatonic chords",
+          operationId: "musicTheory",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["key", "mode"],
+                  properties: {
+                    key: { type: "string", example: "E" },
+                    mode: { type: "string", example: "minor" },
+                    seventh: { type: "boolean", default: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 200: { description: "The spelled scale, its seven chords and their function." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/music/compose": {
+        post: {
+          tags: ["Music"],
+          summary: "Compose a track and render audio and MIDI",
+          operationId: "composeMusic",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["prompt"],
+                  properties: {
+                    prompt: { type: "string", description: "A description of the track. Mood, genre and key words are read." },
+                    key: { type: "string", example: "E" },
+                    mode: { type: "string", example: "minor" },
+                    genre: { type: "string", example: "lofi" },
+                    bpm: { type: "integer", minimum: 40, maximum: 220 },
+                    bars: { type: "integer", minimum: 4, maximum: 64 },
+                    seconds: { type: "integer", minimum: 8, maximum: 120 },
+                    progression: { type: "string", description: "A progression id such as pop, jazz, lofi or cinematic." },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            201: { description: "The composition, a rendered WAV and a Standard MIDI File." },
+            400: { $ref: "#/components/responses/BadRequest" },
+          },
+        },
+      },
+      "/v1/music/ask": {
+        post: {
+          tags: ["Music"],
+          summary: "Ask the music director",
+          operationId: "askMusicDirector",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", required: ["question"], properties: { question: { type: "string" }, history: { type: "array", items: { type: "object" } }, model: { type: "string", default: "ocean" } } } } },
+          },
+          responses: { 200: { description: "A theory, arrangement or production answer." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/web/search": {
+        post: {
+          tags: ["Web"],
+          summary: "Search the live web",
+          operationId: "webSearch",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", required: ["query"], properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 20, default: 8 } } } } },
+          },
+          responses: { 200: { description: "Ranked results with titles, URLs and snippets." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/web/fetch": {
+        post: {
+          tags: ["Web"],
+          summary: "Read a public web page",
+          operationId: "webFetch",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", required: ["url"], properties: { url: { type: "string" }, max_chars: { type: "integer", minimum: 500, maximum: 40000, default: 14000 } } } } },
+          },
+          responses: { 200: { description: "The page title, plain text and links. Private addresses are refused." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/agent": {
+        post: {
+          tags: ["Agent"],
+          summary: "Run a task with tools",
+          operationId: "runAgent",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message"],
+                  properties: {
+                    message: { type: "string" },
+                    workspace: { type: "string", description: "A stable workspace id. Files persist under data/agents." },
+                    history: { type: "array", items: { type: "object" } },
+                    max_steps: { type: "integer", minimum: 1, maximum: 10, default: 6 },
+                    model: { type: "string", default: "ocean" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 200: { description: "The reply, every tool step with its real output, and the workspace files." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/agent/file": {
+        get: {
+          tags: ["Agent"],
+          summary: "Download a workspace file",
+          operationId: "getAgentFile",
+          parameters: [
+            { name: "workspace", in: "query", required: true, schema: { type: "string" } },
+            { name: "path", in: "query", required: true, schema: { type: "string" } },
+          ],
+          responses: { 200: { description: "The file bytes." }, 400: { $ref: "#/components/responses/BadRequest" }, 404: { description: "No such file." } },
+        },
+      },
+      "/v1/videos/generations": {
+        post: {
+          tags: ["Generate"],
+          summary: "Start a video render",
+          operationId: "generateVideo",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["prompt"],
+                  properties: {
+                    prompt: { type: "string" },
+                    model: { type: "string", default: "ocean-video" },
+                    image: { type: "string", description: "Optional first frame, as a file id, data URI or https URL." },
+                    aspect_ratio: { type: "string", enum: ["16:9", "9:16"], default: "16:9" },
+                    resolution: { type: "string", enum: ["360p", "720p", "1080p", "4k", "8k"], default: "720p" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            202: { description: "The render is queued. Poll GET /v1/videos/{id}." },
+            400: { $ref: "#/components/responses/BadRequest" },
+          },
+        },
+      },
+      "/v1/videos/{id}": {
+        get: {
+          tags: ["Generate"],
+          summary: "Poll a video render",
+          operationId: "getVideo",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "queued, running, completed or failed, with the file when completed." }, 404: { description: "No such job." } },
+        },
+      },
+      "/v1/files/generate": {
+        post: {
+          tags: ["Generate"],
+          summary: "Generate a real file",
+          operationId: "generateFile",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    format: { type: "string", enum: ["pdf", "docx", "xlsx", "pptx", "csv", "tsv", "md", "txt", "html", "json", "svg", "ics", "vcf", "zip"], default: "pdf" },
+                    prompt: { type: "string", description: "What the file should contain. The model writes it." },
+                    title: { type: "string" },
+                    sections: { type: "array", items: { type: "object" }, description: "Pre-built sections: heading, body, bullets." },
+                    sheets: { type: "array", items: { type: "object" }, description: "Pre-built sheets: name, rows." },
+                    text: { type: "string", description: "Raw contents instead of a prompt." },
+                    files: { type: "array", items: { type: "object" }, description: "For zip: [{name, data}]." },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: "The file, with a signed download URL." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/muse": {
+        post: {
+          tags: ["Muse"],
+          summary: "Plan phone actions from one request",
+          description: "Ocean Muse turns a request into validated actions the browser hands to Phone, Messages, Mail, Maps, Calendar, Contacts or the share sheet. The server prepares the actions; the phone performs them.",
+          operationId: "muse",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message"],
+                  properties: {
+                    message: { type: "string", maxLength: 4000, description: "What the person wants done, in their own words." },
+                    model: { type: "string", description: "Alias or upstream model for the planner. Defaults to the server default model." },
+                    history: {
+                      type: "array",
+                      maxItems: 10,
+                      items: {
+                        type: "object",
+                        properties: {
+                          role: { type: "string", enum: ["user", "assistant"] },
+                          content: { type: "string", maxLength: 2000 },
+                        },
+                      },
+                    },
+                    device: {
+                      type: "object",
+                      properties: {
+                        platform: { type: "string", description: "iPhone, Android phone, Mac..." },
+                        locale: { type: "string" },
+                        timezone: { type: "string", description: "IANA timezone, such as Europe/Dublin." },
+                        location: {
+                          type: "object",
+                          properties: {
+                            lat: { type: "number", minimum: -90, maximum: 90 },
+                            lon: { type: "number", minimum: -180, maximum: 180 },
+                            accuracy: { type: "number" },
+                          },
+                        },
+                      },
+                    },
+                    file_id: { type: "string", description: "A photo or PDF from POST /v1/files. Muse can read it before planning." },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "A spoken reply and the actions the phone can offer.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      object: { type: "string", const: "ocean.muse" },
+                      reply: { type: "string", description: "Short spoken text for the person." },
+                      follow_up: { type: ["string", "null"], description: "One question when a detail is missing." },
+                      actions: {
+                        type: "array",
+                        maxItems: 5,
+                        items: {
+                          type: "object",
+                          required: ["id", "type", "label"],
+                          properties: {
+                            id: { type: "string" },
+                            type: { type: "string", enum: ["call", "text", "email", "map", "calendar", "reminder", "open", "share", "copy", "contact", "read", "goal", "search", "note"] },
+                            label: { type: "string" },
+                          },
+                          additionalProperties: true,
+                        },
+                      },
+                      goal: { type: ["object", "null"], description: "A proposed goal with title, detail, due and steps." },
+                      model: { type: "string" },
+                      request_id: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            400: { $ref: "#/components/responses/BadRequest" },
+            401: { $ref: "#/components/responses/Unauthorized" },
+            429: { description: "The key's rate or daily limit was reached." },
+            503: { description: "No planner model is configured." },
+          },
+        },
+      },
+      "/v1/creations": {
+        get: {
+          tags: ["Generate"],
+          summary: "List generated media and files",
+          operationId: "listCreations",
+          parameters: [
+            { name: "limit", in: "query", schema: { type: "integer", default: 24, maximum: 100 } },
+            { name: "kind", in: "query", schema: { type: "string", enum: ["image", "video", "audio", "pdf", "text", "office"] } },
+          ],
+          responses: { 200: { description: "Everything this key generated, newest first." } },
+        },
+      },
+    },
+    components: {
+      securitySchemes: {
+        bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "ocn_live_... or an access-link ses_... token" },
+      },
+      responses: {
+        Unauthorized: { description: "Missing or invalid API key." },
+        Forbidden: { description: "The key cannot do that." },
+        BadRequest: { description: "The request body is invalid." },
+        RateLimited: { description: "Rate limit or quota reached." },
+      },
+      schemas: {
+        ReasoningEffort: {
+          type: "string",
+          enum: ["none", "minimal", "low", "medium", "high", "xhigh"],
+          description: "Maps to Gemini thinking levels. None/minimal turn thinking down; high/xhigh turn it up.",
+        },
+        Message: {
+          type: "object",
+          required: ["role"],
+          properties: {
+            role: { type: "string", enum: ["system", "developer", "user", "assistant", "tool"] },
+            content: {
+              oneOf: [
+                { type: "string" },
+                {
+                  type: "array",
+                  items: {
+                    oneOf: [
+                      {
+                        type: "object",
+                        properties: { type: { const: "text" }, text: { type: "string" } },
+                        required: ["type", "text"],
+                      },
+                      {
+                        type: "object",
+                        properties: {
+                          type: { const: "image_url" },
+                          image_url: {
+                            type: "object",
+                            properties: { url: { type: "string" }, file_id: { type: "string" } },
+                            required: ["url"],
+                          },
+                        },
+                        required: ["type", "image_url"],
+                      },
+                      {
+                        type: "object",
+                        description: "An uploaded file, by id or inline as a data URI. Photos, PDFs, audio, video, text and Office documents are supported.",
+                        properties: {
+                          type: { const: "file" },
+                          file: {
+                            type: "object",
+                            properties: {
+                              file_id: { type: "string", description: "The id returned by POST /v1/files." },
+                              filename: { type: "string" },
+                              file_data: { type: "string", description: "A data URI, e.g. data:application/pdf;base64,..." },
+                            },
+                          },
+                        },
+                        required: ["type", "file"],
+                      },
+                      {
+                        type: "object",
+                        properties: {
+                          type: { const: "input_audio" },
+                          input_audio: {
+                            type: "object",
+                            properties: {
+                              data: { type: "string", description: "Base64 audio." },
+                              format: { type: "string", enum: ["wav", "mp3", "aiff", "aac", "ogg", "flac"] },
+                            },
+                            required: ["data", "format"],
+                          },
+                        },
+                        required: ["type", "input_audio"],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+            name: { type: "string" },
+            tool_call_id: { type: "string" },
+            tool_calls: { type: "array", items: { $ref: "#/components/schemas/ToolCall" } },
+          },
+        },
+        ToolCall: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            type: { type: "string", const: "function" },
+            function: {
+              type: "object",
+              properties: { name: { type: "string" }, arguments: { type: "string" } },
+            },
+          },
+        },
+        Tool: {
+          type: "object",
+          required: ["type", "function"],
+          properties: {
+            type: { type: "string", const: "function" },
+            function: {
+              type: "object",
+              required: ["name"],
+              properties: {
+                name: { type: "string" },
+                description: { type: "string" },
+                parameters: { type: "object", additionalProperties: true },
+              },
+            },
+          },
+        },
+        ChatRequest: {
+          type: "object",
+          required: ["messages"],
+          properties: {
+            model: { type: "string", default: "ocean" },
+            messages: { type: "array", items: { $ref: "#/components/schemas/Message" }, minItems: 1, maxItems: 200 },
+            temperature: { type: "number", minimum: 0, maximum: 2 },
+            top_p: { type: "number", minimum: 0, maximum: 1 },
+            top_k: { type: "integer", minimum: 1, maximum: 100 },
+            max_tokens: { type: "integer", minimum: 1, maximum: 1000000 },
+            max_completion_tokens: { type: "integer", minimum: 1, maximum: 1000000 },
+            stream: { type: "boolean", default: false },
+            stream_options: {
+              type: "object",
+              properties: { include_usage: { type: "boolean" } },
+            },
+            stop: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" }, maxItems: 5 }] },
+            seed: { type: "integer" },
+            n: { type: "integer", minimum: 1, maximum: 8 },
+            presence_penalty: { type: "number", minimum: -2, maximum: 2 },
+            frequency_penalty: { type: "number", minimum: -2, maximum: 2 },
+            reasoning_effort: { $ref: "#/components/schemas/ReasoningEffort" },
+            intellect: {
+              type: "string",
+              enum: ["auto", "instant", "standard", "deep", "max"],
+              default: "auto",
+              description: "How much test-time compute to spend. auto classifies the request; instant is one fast pass; standard is one careful pass; deep runs a plan, draft, critique and revision; max adds a two- or three-draft panel, a judge and a final critique.",
+            },
+            thinking_budget: {
+              type: "integer",
+              minimum: 0,
+              description: "Gemini-native thinking token budget. Overrides reasoning_effort.",
+            },
+            tools: { type: "array", items: { $ref: "#/components/schemas/Tool" }, maxItems: 128 },
+            tool_choice: {
+              oneOf: [
+                { type: "string", enum: ["auto", "none", "required"] },
+                {
+                  type: "object",
+                  properties: {
+                    type: { const: "function" },
+                    function: { type: "object", properties: { name: { type: "string" } } },
+                  },
+                },
+              ],
+            },
+            response_format: {
+              type: "object",
+              properties: {
+                type: { type: "string", enum: ["text", "json_object", "json_schema"] },
+                json_schema: {
+                  type: "object",
+                  properties: {
+                    name: { type: "string" },
+                    strict: { type: "boolean" },
+                    schema: { type: "object", additionalProperties: true },
+                  },
+                },
+              },
+            },
+            fallbacks: {
+              type: "array",
+              items: { type: "string" },
+              description: "Model aliases to try if the primary upstream fails.",
+            },
+          },
+        },
+        Usage: {
+          type: "object",
+          properties: {
+            prompt_tokens: { type: "integer" },
+            completion_tokens: { type: "integer" },
+            total_tokens: { type: "integer" },
+            completion_tokens_details: {
+              type: "object",
+              properties: { reasoning_tokens: { type: "integer" } },
+            },
+            prompt_tokens_details: {
+              type: "object",
+              properties: { cached_tokens: { type: "integer" } },
+            },
+          },
+        },
+        Choice: {
+          type: "object",
+          properties: {
+            index: { type: "integer" },
+            message: {
+              type: "object",
+              properties: {
+                role: { type: "string" },
+                content: { type: ["string", "null"] },
+                reasoning_content: { type: "string" },
+                tool_calls: { type: "array", items: { $ref: "#/components/schemas/ToolCall" } },
+                images: { type: "array", items: { type: "object" } },
+              },
+            },
+            finish_reason: {
+              type: "string",
+              enum: ["stop", "length", "tool_calls", "content_filter", null],
+            },
+          },
+        },
+        ChatResponse: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            object: { type: "string", const: "chat.completion" },
+            created: { type: "integer" },
+            model: { type: "string" },
+            choices: { type: "array", items: { $ref: "#/components/schemas/Choice" } },
+            usage: { $ref: "#/components/schemas/Usage" },
+            system_fingerprint: { type: "string" },
+            ocean: {
+              type: "object",
+              properties: {
+                upstream: { type: "string" },
+                provider: { type: "string" },
+                latency_ms: { type: "integer" },
+                request_id: { type: "string" },
+                cached: { type: "boolean" },
+              },
+            },
+          },
+        },
+        File: {
+          type: "object",
+          properties: {
+            id: { type: "string", example: "file_3f9a1c2e4b6d8a0c" },
+            object: { type: "string", const: "file" },
+            bytes: { type: "integer" },
+            created_at: { type: "integer" },
+            filename: { type: "string" },
+            purpose: { type: "string" },
+            mime_type: { type: "string" },
+            kind: { type: "string", enum: ["image", "audio", "video", "pdf", "text", "office"] },
+            status: { type: "string", const: "processed" },
+          },
+        },
+        Model: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            object: { type: "string", const: "model" },
+            created: { type: "integer" },
+            owned_by: { type: "string" },
+            context_length: { type: ["integer", "null"] },
+            max_output_tokens: { type: ["integer", "null"] },
+            capabilities: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+    },
+  };
+}

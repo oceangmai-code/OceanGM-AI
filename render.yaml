@@ -1,0 +1,39 @@
+# OCEAN AI on Render.
+#
+# Blueprint deploy: Render Dashboard -> New -> Blueprint -> pick this repo.
+# Render builds the Dockerfile (Node 22 + ffmpeg) and mounts a persistent disk
+# at /var/data, so keys, uploads, sessions and usage survive deploys.
+#
+# Free instance? A disk needs a paid instance type. Change plan to "free" and
+# delete the disk block below; keys and uploads then reset on every deploy.
+
+services:
+  - type: web
+    name: ocean-ai
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: PUBLIC_BASE_URL
+        value: https://oceangm.shop
+      # Launch on the cheap Gemini tier the owner picked, not the relay-first
+      # "ocean" alias. Upgrade by changing this value to ocean-pro or ocean.
+      - key: OCEAN_DEFAULT_MODEL
+        value: ocean-hydrogen
+      - key: OCEAN_FALLBACK_MODELS
+        value: ocean-neon,ocean-pro
+      # Paste the owner key you already use (fr_live_...), 16+ characters.
+      - key: OCEAN_ADMIN_KEY
+        sync: false
+      # Google AI Studio key: https://aistudio.google.com/apikey
+      - key: GEMINI_API_KEY
+        sync: false
+    disk:
+      name: ocean-data
+      mountPath: /var/data
+      sizeGB: 1

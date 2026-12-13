@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <meta name="description" content="Install Ocean AI on your phone, desktop or store. Your own AI, owned by a.p (Ash).">
+  <title>Install Ocean AI</title>
+  <link rel="canonical" href="https://oceangm.shop/install">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css?v=20261208i">
+  <link rel="stylesheet" href="/ocean.css?v=20261208i">
+</head>
+<body>
+  <a class="skip-link" href="#install-main">Skip to content</a>
+
+  <main class="install-page" id="install-main">
+    <header class="install-hero">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </span>
+      <span class="eyebrow">Deployment console</span>
+      <h1>Install Ocean</h1>
+      <p>One tap puts Ocean on your home screen or desktop with her own icon, a standalone window and an offline shell. No store, no fee, no account.</p>
+      <div class="install-actions">
+        <button class="btn primary" type="button" data-install>Install this app</button>
+        <a class="btn ghost" href="/talk">Open voice</a>
+        <a class="btn ghost" href="/">Open console</a>
+      </div>
+    </header>
+
+    <section class="install-grid" aria-label="Install by device">
+      <article class="card install-step">
+        <h3>iPhone &amp; iPad</h3>
+        <ol>
+          <li>Open this page in <strong>Safari</strong>.</li>
+          <li>Tap the <strong>Share</strong> button.</li>
+          <li>Choose <strong>Add to Home Screen</strong>, then Add.</li>
+          <li>Open Ocean from the new icon. Voice and uploads work best there.</li>
+        </ol>
+      </article>
+      <article class="card install-step">
+        <h3>Android</h3>
+        <ol>
+          <li>Open this page in <strong>Chrome</strong>.</li>
+          <li>Tap the three-dot menu.</li>
+          <li>Choose <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+          <li>The installed app also accepts shared text and links into Muse.</li>
+        </ol>
+      </article>
+      <article class="card install-step">
+        <h3>Windows &amp; Mac</h3>
+        <ol>
+          <li>Open this page in <strong>Chrome</strong> or <strong>Edge</strong>.</li>
+          <li>Click the install icon in the address bar, or the install button above.</li>
+          <li>Ocean opens in her own window and appears in your apps.</li>
+          <li>Safari on Mac: use <strong>File &gt; Add to Dock</strong>.</li>
+        </ol>
+      </article>
+    </section>
+
+    <section class="card" style="padding:22px;margin-top:16px">
+      <div class="card-head">
+        <div>
+          <span class="eyebrow">Your address</span>
+          <h2 class="card-title">The domain this app lives on</h2>
+          <p class="card-sub">This is the live address. Share it, bookmark it, or point your own domain at it.</p>
+        </div>
+        <span class="badge ok">Live</span>
+      </div>
+      <div class="domain-box">
+        <span class="mono tiny muted">APP URL</span>
+        <code data-origin>Loading…</code>
+        <button class="btn sm ghost" type="button" data-copy-origin>Copy</button>
+      </div>
+      <p class="tiny muted">To use a domain you own, open <strong>Publish</strong> in Superbot, choose <strong>Custom domain</strong>, and point a CNAME at the app. TLS is automatic. The same screen lets you rename the app and set access to public or invited.</p>
+    </section>
+
+    <section class="card" style="padding:22px;margin-top:16px">
+      <span class="eyebrow">Store release</span>
+      <h2 class="card-title">Make it an official app</h2>
+      <p class="card-sub">The PWA is already installable. To list it in the stores, wrap the same manifest. These are the exact commands.</p>
+
+      <div class="install-note"><strong>Android:</strong> a Trusted Web Activity wraps the PWA in a real Play Store app. You need a Google Play Console account (one-time $25), a signing key, and a privacy policy URL.</div>
+      <div class="install-code">
+        <pre><code>npm i -g @bubblewrap/cli
+bubblewrap init --manifest <span data-origin>https://your-app</span>/manifest.webmanifest
+bubblewrap build</code></pre>
+        <button class="btn sm ghost" type="button" data-copy="bubblewrap">Copy</button>
+      </div>
+      <p class="tiny muted">Upload the generated <strong>app-release-bundle.aab</strong> in Play Console. New personal accounts must run a closed test with 12 testers for 14 days before production.</p>
+
+      <div class="install-note" style="margin-top:22px"><strong>iOS:</strong> Safari can install the PWA today. For the App Store, wrap the same web app with Capacitor and archive it in Xcode. You need an Apple Developer account ($99/year).</div>
+      <div class="install-code">
+        <pre><code>npm i @capacitor/core @capacitor/cli @capacitor/ios
+npx cap init "Ocean AI" ai.ocean.app --web-dir=public
+npx cap add ios
+npx cap open ios</code></pre>
+        <button class="btn sm ghost" type="button" data-copy="capacitor">Copy</button>
+      </div>
+      <p class="tiny muted">In Xcode set the bundle identifier and signing team, then <strong>Product &gt; Archive</strong> and upload to App Store Connect. The web build stays the source of truth; Capacitor only supplies the native shell.</p>
+
+      <div class="install-note" style="margin-top:22px"><strong>Desktop:</strong> Chrome, Edge and Safari install the PWA directly. For a signed .exe or .dmg, wrap it with Tauri and sign with your own certificate.</div>
+    </section>
+
+    <section class="card" style="padding:22px;margin-top:16px">
+      <span class="eyebrow">Included in the installed app</span>
+      <h2 class="card-title">What the icon gives you</h2>
+      <div class="check-row"><div><div class="cell-strong">Standalone window</div><div class="tiny muted">No browser bar. Ocean looks like a native app.</div></div><span class="badge ok">On</span></div>
+      <div class="check-row"><div><div class="cell-strong">Offline shell</div><div class="tiny muted">The interface loads without a signal. Calls need the network.</div></div><span class="badge ok">On</span></div>
+      <div class="check-row"><div><div class="cell-strong">Deep reasoning</div><div class="tiny muted">Adaptive by default. Pick Deep or Maximum for plan, draft, critique and revision.</div></div><span class="badge ok">On</span></div>
+      <div class="check-row"><div><div class="cell-strong">Home-screen shortcuts</div><div class="tiny muted">Long-press the icon for Talk, Create and Muse.</div></div><span class="badge ok">On</span></div>
+      <div class="check-row"><div><div class="cell-strong">Share into Muse</div><div class="tiny muted">Android can share text or links straight into the agent.</div></div><span class="badge ok">On</span></div>
+      <div class="check-row"><div><div class="cell-strong">Keys stay on the device</div><div class="tiny muted">Each device asks for an Ocean key once and keeps it locally.</div></div><span class="badge neutral">Local</span></div>
+    </section>
+
+    <p class="install-foot">Ocean AI · built and owned by <a href="https://oceangm.shop">a.p (Ash) · oceangm.shop</a> · <a href="mailto:OceanGMAI@oceangm.shop">OceanGMAI@oceangm.shop</a></p>
+  </main>
+
+  <script src="/install.js?v=20261208i" defer></script>
+</body>
+</html>

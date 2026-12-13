@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+  <meta name="description" content="Ocean Muse - a phone agent that gets things done for you.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Muse">
+  <title>Ocean Muse</title>
+  <link rel="canonical" href="https://oceangm.shop/muse">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/muse.webmanifest">
+  <link rel="stylesheet" href="/muse.css?v=20261208i">
+  <link rel="stylesheet" href="/ocean.css?v=20261208i">
+</head>
+<body>
+  <a class="skip-link" href="#views">Skip to content</a>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-mark" viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.6-2h6.8L17 8h3v10H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s6-5.3 6-10a6 6 0 1 0-12 0c0 4.7 6 10 6 10z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="11" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-4 3v-3H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 9h8M8 12h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-goal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 4 12L16 12h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-ideas" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.5 14.5C14.6 15.2 14 16 14 17h-4c0-1-.6-1.8-1.5-2.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 3h3l1.5 4-2 1.5a12 12 0 0 0 6 6L17 12.5 21 14v3a3 3 0 0 1-3 3A15 15 0 0 1 3 6a3 3 0 0 1 3-3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-4 3v-3H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3 7l9 6 9-6" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3 9h18M8 3v4M16 3v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="18" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="18" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5 15V5a2 2 0 0 1 2-2h10" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+    <symbol id="i-contact" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4 21a8 8 0 0 1 16 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-read" viewBox="0 0 24 24"><path d="M4 5h7v15H4zM13 5h7v15h-7z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7 9h1M7 13h1M16 9h1M16 13h1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h14v18H5z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 8h8M8 12h8M8 16h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <div id="boot" class="boot">
+    <svg class="boot-mark"><use href="#i-mark"></use></svg>
+    <p>Waking Muse…</p>
+  </div>
+
+  <div id="gate" class="gate" hidden>
+    <div class="gate-card">
+      <svg class="gate-mark"><use href="#i-mark"></use></svg>
+      <h1>Ocean Muse</h1>
+      <p>Your phone agent. Paste an Ocean key once, and this device remembers it.</p>
+      <form id="gate-form">
+        <label for="gate-key">API key</label>
+        <input id="gate-key" type="password" placeholder="ocn_live_… or ses_…" autocomplete="off" spellcheck="false">
+        <button class="btn primary" type="submit">Open Muse</button>
+        <p class="gate-error" id="gate-error" role="alert"></p>
+      </form>
+      <p class="gate-foot">No key yet? <a href="/">Open the console</a> and copy one, or open the admin link.</p>
+      <p class="gate-owner">Owned by <strong>a.p (Ash)</strong>. <a href="https://oceangm.shop">oceangm.shop</a> · <a href="mailto:OceanGMAI@oceangm.shop">OceanGMAI@oceangm.shop</a></p>
+    </div>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="brand">
+        <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"></use></svg>
+        <div>
+          <h1>Ocean Muse</h1>
+          <p id="status-line"><span class="status-dot" id="status-dot"></span><span id="status-text">Ready</span></p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="voice-btn" type="button" aria-label="Turn voice off" title="Voice">
+          <svg><use href="#i-voice"></use></svg>
+        </button>
+        <button class="icon-btn" id="settings-btn" type="button" aria-label="Settings" title="Settings">
+          <svg><use href="#i-settings"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="views" id="views">
+      <section class="view active" id="view-agent" data-view="agent">
+        <div class="thread" id="thread" role="log" aria-live="polite" aria-label="Conversation with Muse"></div>
+        <div class="suggestions" id="suggestions"></div>
+        <form class="composer" id="composer">
+          <div class="attachments" id="attachments" hidden></div>
+          <div class="composer-row">
+            <textarea id="input" rows="1" placeholder="Ask Muse to do something…" aria-label="Message Muse" enterkeyhint="send"></textarea>
+            <button class="send-btn" id="send" type="submit" aria-label="Send">
+              <svg><use href="#i-send"></use></svg>
+            </button>
+          </div>
+          <div class="composer-tools">
+            <button class="tool-btn" id="mic" type="button" aria-label="Talk to Muse">
+              <svg><use href="#i-mic"></use></svg><span>Talk</span>
+            </button>
+            <button class="tool-btn" id="look" type="button" aria-label="Show Muse a photo">
+              <svg><use href="#i-camera"></use></svg><span>Look</span>
+            </button>
+            <button class="tool-btn" id="locate" type="button" aria-label="Share your location with Muse">
+              <svg><use href="#i-pin"></use></svg><span>Here</span>
+            </button>
+            <span class="tool-note" id="tool-note"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="view" id="view-goals" data-view="goals">
+        <div class="view-head">
+          <div><h2>Goals</h2><p>Things you are working toward. Muse can break one into a first step.</p></div>
+          <button class="btn sm primary" id="new-goal" type="button"><svg><use href="#i-plus"></use></svg> New goal</button>
+        </div>
+        <div id="goals-list" class="list"></div>
+      </section>
+
+      <section class="view" id="view-activity" data-view="activity">
+        <div class="view-head">
+          <div><h2>Activity</h2><p>Every action Muse has prepared and you have opened on this device.</p></div>
+          <button class="btn sm ghost" id="clear-activity" type="button">Clear</button>
+        </div>
+        <div id="activity-list" class="list"></div>
+      </section>
+
+      <section class="view" id="view-ideas" data-view="ideas">
+        <div class="view-head">
+          <div><h2>Ideas</h2><p>Tap one to put it in the composer. Edit it before you send.</p></div>
+        </div>
+        <div id="ideas-list" class="ideas"></div>
+      </section>
+    </main>
+
+    <nav class="tabs" aria-label="Sections">
+      <button class="tab active" data-tab="agent" type="button"><svg><use href="#i-agent"></use></svg><span>Agent</span></button>
+      <button class="tab" data-tab="goals" type="button"><svg><use href="#i-goal"></use></svg><span>Goals</span></button>
+      <button class="tab" data-tab="activity" type="button"><svg><use href="#i-activity"></use></svg><span>Activity</span></button>
+      <button class="tab" data-tab="ideas" type="button"><svg><use href="#i-ideas"></use></svg><span>Ideas</span></button>
+    </nav>
+  </div>
+
+  <dialog id="sheet" class="sheet">
+    <div class="sheet-head">
+      <h2 id="sheet-title">Settings</h2>
+      <button class="icon-btn" id="sheet-close" type="button" aria-label="Close"><svg><use href="#i-close"></use></svg></button>
+    </div>
+    <div class="sheet-body" id="sheet-body"></div>
+  </dialog>
+
+  <dialog id="goal-dialog" class="sheet">
+    <div class="sheet-head">
+      <h2>New goal</h2>
+      <button class="icon-btn" data-close-goal type="button" aria-label="Close"><svg><use href="#i-close"></use></svg></button>
+    </div>
+    <form class="sheet-body" id="goal-form">
+      <label class="field"><span>What are you working toward?</span><input id="goal-title" required maxlength="120" placeholder="e.g. Get the flat deposit back"></label>
+      <label class="field"><span>Why it matters (optional)</span><textarea id="goal-detail" rows="3" maxlength="1000" placeholder="Any context Muse should keep."></textarea></label>
+      <label class="field"><span>Target date (optional)</span><input id="goal-due" type="date"></label>
+      <div class="dialog-actions">
+        <button class="btn ghost" type="button" data-close-goal>Cancel</button>
+        <button class="btn primary" type="submit">Save goal</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="review-dialog" class="sheet">
+    <div class="sheet-head">
+      <h2 id="review-title">Review</h2>
+      <button class="icon-btn" id="review-close" type="button" aria-label="Close"><svg><use href="#i-close"></use></svg></button>
+    </div>
+    <form class="sheet-body" id="review-form">
+      <div id="review-fields"></div>
+      <div class="dialog-actions">
+        <button class="btn ghost" type="button" id="review-cancel">Cancel</button>
+        <button class="btn primary" type="submit" id="review-open">Open</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input type="file" id="file-input" accept="image/*,application/pdf" hidden>
+  <div id="toast" class="toast" role="status"></div>
+  <script src="/muse.js?v=20261208i"></script>
+</body>
+</html>

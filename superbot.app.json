@@ -1,0 +1,316 @@
+{
+  "lane": "server",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/talk",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/muse",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/install",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/readyz",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/public/status",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/openapi.json",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/:id",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/capabilities",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/files",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/files/:id",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/files/:id/content",
+      "access": "public"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/files/:id",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/embeddings",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/generate",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/me",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/usage",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/requests",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/overview",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/keys",
+      "access": "owner"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/keys",
+      "access": "owner"
+    },
+    {
+      "method": "PATCH",
+      "path": "/admin/keys/:id",
+      "access": "owner"
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/keys/:id",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/config",
+      "access": "owner"
+    },
+    {
+      "method": "PATCH",
+      "path": "/admin/config",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/requests",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/usage",
+      "access": "owner"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/sessions",
+      "access": "owner"
+    },
+    {
+      "method": "POST",
+      "path": "/admin/sessions",
+      "access": "owner"
+    },
+    {
+      "method": "DELETE",
+      "path": "/admin/sessions/:id",
+      "access": "owner"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/images/generations",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/audio/speech",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/audio/music",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/videos/generations",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/videos",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/videos/:id",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/files/generate",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/muse",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/creations",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/public/media/:id",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/studio",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/music/compose",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/music/ask",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/music/theory",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web/search",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/web/fetch",
+      "access": "public"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agent",
+      "access": "public"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/agent/file",
+      "access": "public"
+    }
+  ],
+  "bindings": {
+    "d1": [],
+    "kv": [],
+    "r2": []
+  },
+  "secrets": [
+    {
+      "name": "GEMINI_API_KEY",
+      "purpose": "native Gemini 4 upstream and embeddings",
+      "costsMoney": true
+    },
+    {
+      "name": "OPENAI_API_KEY",
+      "purpose": "optional OpenAI fallback",
+      "costsMoney": true
+    },
+    {
+      "name": "OPENROUTER_API_KEY",
+      "purpose": "optional OpenRouter fallback",
+      "costsMoney": true
+    },
+    {
+      "name": "GROQ_API_KEY",
+      "purpose": "optional Groq fallback",
+      "costsMoney": true
+    },
+    {
+      "name": "OCEAN_POLLINATIONS_TOKEN",
+      "purpose": "unlimited free fallback images",
+      "costsMoney": false
+    },
+    {
+      "name": "OCEAN_ADMIN_KEY",
+      "purpose": "the owner key for the published console (at least 16 characters)",
+      "costsMoney": false
+    }
+  ],
+  "outboundHosts": [
+    "generativelanguage.googleapis.com",
+    "api.openai.com",
+    "openrouter.ai",
+    "api.groq.com",
+    "image.pollinations.ai",
+    "lite.duckduckgo.com",
+    "www.bing.com",
+    "news.google.com",
+    "en.wikipedia.org"
+  ],
+  "buildDir": ".",
+  "outputDir": ".",
+  "customDomains": ["oceangm.shop", "www.oceangm.shop"]
+}

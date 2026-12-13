@@ -1,0 +1,511 @@
+# OCEAN AI
+
+**v1.3 — the Studio release.** Ocean now composes real music with its own theory engine, reads the live web, and runs an agent that writes and executes code. All three live in [Ocean Studio](/studio). See [Ocean Studio](#ocean-studio).
+
+A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music, the live web and code: one key you own, streaming, tools, vision, structured output, embeddings and a console of your own.
+
+**Built and owned by a.p (Ash).** [oceangm.shop](https://oceangm.shop) · [OceanGMAI@oceangm.shop](mailto:OceanGMAI@oceangm.shop)
+
+The API runs on Node 22 with **zero npm dependencies**. It listens on port 3000, stores its state in `data/`, and can route to:
+
+- **Gemini 4 Carbon / Neon / Hydrogen** through your own Google AI Studio key (native API, full thinking controls).
+- **The local Superbot relay** at `127.0.0.1:18797` when one is present, with no key needed.
+- **OpenAI, OpenRouter or Groq** if you add those keys.
+
+## Quickstart
+
+```bash
+cp .env.example .env      # optional; every value has a default
+npm start
+```
+
+Open [http://localhost:3000](http://localhost:3000). On first run the server writes an admin key to `data/ADMIN_KEY.txt`. Paste it into the console.
+
+```bash
+curl http://localhost:3000/v1/chat/completions \
+  -H "Authorization: Bearer $(cat data/ADMIN_KEY.txt)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "ocean",
+    "messages": [{ "role": "user", "content": "Hello, Ocean." }]
+  }'
+```
+
+Any OpenAI client works:
+
+```js
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  apiKey: process.env.OCEAN_KEY,
+  baseURL: "http://localhost:3000/v1",
+});
+
+const reply = await client.chat.completions.create({
+  model: "ocean-pro",
+  messages: [{ role: "user", content: "Explain this API in one sentence." }],
+});
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(api_key="ocn_live_...", base_url="http://localhost:3000/v1")
+reply = client.chat.completions.create(
+    model="ocean-pro",
+    messages=[{"role": "user", "content": "Hello, Ocean."}],
+)
+print(reply.choices[0].message.content)
+```
+
+## Connect your own Gemini key
+
+Open **Settings** in the console, find **Google Gemini**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey), and press **Save**. Or set it before boot:
+
+```bash
+GEMINI_API_KEY=... npm start
+```
+
+With a key present, `ocean-pro` calls `gemini-4-carbon` directly and `ocean-embed` turns on. Without one, the relay still serves the same API through whatever models your Superbot account has; Gemini models that the relay cannot reach fall through to the next model in the chain.
+
+Provider keys pasted in the console are encrypted at rest with AES-256-GCM under `data/secret.key` (mode 600). They are never returned by an endpoint.
+
+## Models
+
+| Alias | First target | What it is |
+|---|---|---|
+| `ocean` | `superbot` | The default. Adaptive intellect, up to deep reasoning. The relay's best available route, with Gemini 4 models behind it. |
+| `ocean-pro` | `gemini-4-carbon` | Adaptive intellect, up to maximum reasoning. Gemini 4 Carbon first, then the relay, then Neon. |
+| `ocean-ultra` | `superbot` | Maximum reasoning on every request: a draft panel, a judge, synthesis and a final critique. |
+| `ocean-deep` | `superbot` | Deep reasoning on every request: plan, draft, critique and revision. |
+| `ocean-neon` | `gemini-4-neon` | Frontier intelligence with faster end-to-end completion. |
+| `ocean-hydrogen` | `gemini-4-hydrogen` | Everyday coding and agentic work at a lower price. |
+| `ocean-flash` | `superbot-fast` | The fast lane. Low latency, good for extraction and classification. |
+| `ocean-fast` | `superbot-fast` | The relay's lowest-latency route. |
+| `ocean-omni` | `superbot-omni` | The relay's multimodal route. |
+| `ocean-embed` | `gemini-embedding-001` | Embeddings. Needs a Gemini key. |
+
+### Intellect
+
+A single model call is one sample from a distribution. OCEAN raises the ceiling with test-time compute: classify the request, then spend more inference only on the ones that need it.
+
+| Mode | What the server does | Typical latency |
+|---|---|---|
+| `instant` | One fast pass. No reasoning contract. | 1–3 s |
+| `standard` | One careful pass with a reasoning contract. | 2–5 s |
+| `deep` | A plan, a draft, an independent critique and a revision. | 8–15 s |
+| `max` | A plan, two or three drafts from different angles, a judge, synthesis when needed, and a final critique. | 25–45 s |
+
+Three ways to choose it:
+
+1. **Adaptive** is the default. A local classifier reads the request and picks a mode: greetings and short commands stay instant, multi-step questions climb to deep, and `ocean-pro` can climb to max. The classifier is deterministic and never calls a model.
+2. **Per request:** send `"intellect": "deep"` or `"max"` with any chat request, including `stream: true`.
+3. **Per alias:** `ocean-deep` always runs deep, `ocean-ultra` always runs max, and `ocean` / `ocean-pro` adapt. `ocean-flash` caps adaptation at standard.
+
+```bash
+curl https://your-ocean.example/v1/chat/completions \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"ocean-ultra","intellect":"max","messages":[{"role":"user","content":"Design a fault-tolerant job queue. Give the schema, the retry policy and the failure modes."}]}'
+```
+
+The response's `ocean.intellect` object carries the mode, the classifier score and signals, the number of drafts, whether the answer was revised, and every step with its model and time. On a streamed request each step is sent as its own `ocean.intellect.step` event while it runs, so the client can show the work instead of a spinner.
+
+Deep and max deliberately step aside when the request needs one exact pass: a request with `tools`, a `response_format`, or `n > 1` runs a single careful call, because a tool call or a JSON object cannot be merged across drafts.
+
+Deliberation has a **90-second deadline**. If a step runs past it, the server stops the pipeline and answers with one fast pass on the low-latency lane, marking the response `x-ocean-intellect: standard-fallback`. A slow upstream therefore delays an answer instead of losing it. Set `OCEAN_INTELLECT_DEADLINE_MS` to change the deadline.
+
+Run `npm run eval` to measure it. The script asks sixteen questions with deterministic answers twice, once with `intellect: "instant"` and once with `"deep"`, and prints the score and median latency. No judge model and no subjectivity; the answer is right or it is not.
+
+On the current suite both modes score 16/16. The baseline model already handles closed-form arithmetic and logic, so deep mode matches it there at about five times the latency (2.0s vs 10.4s median). The gain shows on open-ended work: deep mode's independent critic catches missing constraints and unsupported claims, and max mode compares independent drafts instead of trusting the first one. Use deep when the answer matters more than the wait; leave adaptive on for everything else.
+
+Media aliases live beside the chat models and are listed by `GET /v1/models`:
+
+| Alias | Upstream | Makes |
+|---|---|---|
+| `ocean-image` | `gemini-3-pro-image` | Images, and edits of an image you give it. |
+| `ocean-image-fast` | `gemini-3.1-flash-image` | Quicker drafts and edits. |
+| `ocean-video` | `gemini-omni-1.2-flash` | 3 to 15 second video with native audio. |
+| `ocean-voice` | `gemini-3.8-flash-tts` | Speech in 30 prebuilt voices. |
+| `ocean-music` | `lyria-3.5` | Music from a text prompt. |
+
+Keys issued before the rename keep working, and the old `friday`, `friday-pro` and `friday-flash` names still resolve, but they are no longer listed in `GET /v1/models`.
+
+Every alias falls through an ordered chain. You can override the chain per request:
+
+```json
+{ "model": "ocean-pro", "fallbacks": ["ocean-neon", "ocean-flash"] }
+```
+
+Any raw upstream model id also works: `gemini-4-carbon`, `superbot`, `claude-sonnet-5-5`, `gpt-6.2-astra`, and so on. The relay catalog is merged into `GET /v1/models`.
+
+## API surface
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/v1/chat/completions` | OpenAI-compatible chat. `stream: true` for SSE. Tools, vision, JSON schema, reasoning effort. |
+| POST | `/v1/files` | Upload a photo, PDF, audio clip, video, text file or Office document, up to 10 MB. |
+| GET | `/v1/files` | Files uploaded by this key, newest first. |
+| GET | `/v1/files/:id` | One file's metadata. |
+| GET | `/v1/files/:id/content` | The raw bytes. |
+| DELETE | `/v1/files/:id` | Delete a file. |
+| POST | `/v1/generate` | One-shot `{ prompt, system, images }` to `{ text }`. |
+| POST | `/v1/images/generations` | Text to image, or an edit. Returns a file id and a signed URL. |
+| POST | `/v1/audio/speech` | Text to speech, as `audio/wav` bytes or JSON with a URL. |
+| POST | `/v1/audio/music` | Text to music. Returns a file and a signed URL. |
+| POST | `/v1/videos/generations` | Start a video render; returns `202` with a job id. |
+| GET | `/v1/videos/:id` | Poll a render: `queued`, `running`, `completed` or `failed`. |
+| POST | `/v1/files/generate` | A real PDF, DOCX, XLSX, PPTX, CSV, MD, HTML, SVG, ICS, VCF or ZIP. |
+| POST | `/v1/muse` | Turn one request into validated phone actions for the Ocean Muse page. |
+| GET | `/v1/creations` | Everything this key generated, newest first, with signed download URLs. |
+| POST | `/v1/embeddings` | Text embeddings through Gemini. |
+| GET | `/v1/models` | Aliases plus the upstream catalog. |
+| GET | `/v1/models/:id` | One model. |
+| GET | `/v1/me` | The current key, its limits and today's usage. |
+| GET | `/v1/usage?days=14` | Daily usage for the current key. |
+| GET | `/v1/requests?limit=50` | Recent request metadata for the current key, newest first. |
+| GET | `/v1/capabilities` | Feature matrix. |
+| GET | `/healthz`, `/readyz`, `/public/status` | Liveness, readiness and the public status used by the login screen. |
+| GET | `/openapi.json` | OpenAPI 3.1 spec. |
+
+Admin routes (`/admin/*`) need a key with the `admin` role: overview, keys, access links, config, provider test, usage export, cache clear, catalog refresh.
+
+## Generate
+
+Seven endpoints, one key, the same authentication as chat. Every result is stored as a file owned by the key that made it, so it also shows up in `GET /v1/creations` and in the console's **Create** page. Media URLs are signed with a per-file token: they work in an `<img>`, `<video>` or `<audio>` tag with no Authorization header, and they stop working when the file is pruned (30 days) or deleted.
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `POST /v1/images/generations` | `{ prompt, model?, size?, n?, image?, response_format? }` | `200` with `data[]`: `file_id`, `url`, `mime_type`, and `b64_json` when asked. |
+| `POST /v1/audio/speech` | `{ input, model?, voice?, instructions?, format? }` | `200` `audio/wav`, or JSON with a URL when `format` is `json`. |
+| `POST /v1/audio/music` | `{ prompt, model? }` | `201` with a file and a URL. |
+| `POST /v1/videos/generations` | `{ prompt, model?, image?, aspect_ratio?, resolution? }` | `202` with a job id; poll `GET /v1/videos/:id`. |
+| `POST /v1/files/generate` | `{ format, prompt?, title?, sections?, sheets?, text? }` | `201` with the file and a download URL. |
+
+### Images
+
+```bash
+curl http://localhost:3000/v1/images/generations \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"A black ceramic mug on wet slate, morning light","size":"1536x1024"}'
+```
+
+Add `"image"` to edit instead of invent: a `file_...` id from an upload, a data URI, or an https URL. `size` accepts `1024x1024`, `1536x1024`, `1024x1536`, an aspect ratio like `16:9`, or **`8k`**. `n` goes up to 4. `response_format` is `"url"` by default and `"b64_json"` when you want the bytes inline.
+
+For an 8K image, send `"size": "8k"` and `"aspect_ratio": "16:9"` (or `9:16`, `1:1`, `4:3`). The server generates at the matching ratio, then exports a real 7680-pixel WebP with Lanczos resampling. The response's `data[]` entry carries `width`, `height` and `upscaled: true`, and `ocean.eight_k` is `true`. An exact pixel pair such as `"7680x4320"` also works; anything larger than 7680 on the long edge is clamped to 8K rather than silently failing.
+
+When Gemini's media quota is exhausted, or the model is not on the key's plan, the server tries a keyless free renderer (Pollinations) before giving up, and the response's `ocean.provider` says which one drew it. The free renderer allows one image every 45 seconds per IP; when it is busy the API says how many seconds are left. Add a Pollinations token in **Settings → Media fallbacks** (or set `OCEAN_POLLINATIONS_TOKEN`) for unlimited fallback images. Set `OCEAN_IMAGE_FALLBACK=off` to disable the fallback, or send `"fallback": false` on one request.
+
+### Voice and music
+
+```bash
+curl http://localhost:3000/v1/audio/speech \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"input":"Ocean is online.","voice":"Kore","instructions":"warm and confident"}' \
+  --output hello.wav
+
+curl http://localhost:3000/v1/audio/music \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"A calm lo-fi beat with vinyl crackle, no vocals"}'
+```
+
+`voice` is one of the 30 prebuilt Gemini voices (`Kore`, `Puck`, `Charon`, `Fenrir`, `Aoede`, `Leda`, and so on; `GET /v1/capabilities` lists them). `instructions` is a style prompt, not part of the transcript. Speech is capped at 4,000 characters per request. Audio comes back as WAV; asking for mp3 returns WAV bytes, because the server has no encoder and does not pretend to.
+
+When Lyria is unavailable, the server renders a local stereo arrangement from the prompt's mood: a warm chord pad, a bass line, an arpeggio, a seeded melody, a soft kit and a short room delay. It labels the response `ocean.provider: "ocean-synth"`, honors `seconds` from 8 to 120, and works offline. `OCEAN_MUSIC_FALLBACK=off` turns it off.
+
+### Video
+
+```bash
+JOB=$(curl -s http://localhost:3000/v1/videos/generations \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"A red ball bouncing across a wooden floor, slow motion","aspect_ratio":"16:9"}' | jq -r .id)
+
+curl -s http://localhost:3000/v1/videos/$JOB -H "Authorization: Bearer $OCEAN_KEY"
+```
+
+A render takes a minute or two. The job returns `status`, `elapsed_s`, and on success a `file` with a signed URL. Jobs are kept in memory for an hour. Pass `image` to use a still as the first frame, and `resolution` (`360p`, `720p`, `1080p`, `4k`, `8k`) to pick the output size. An **8K** job renders at 1080p first, then re-encodes to 7680 pixels on the long edge; the job's `output` field reports the final `width`, `height` and `eight_k: true`. 8K video takes a few minutes and produces a large MP4, so poll the job rather than holding the request open.
+
+If Omni is not on the key's plan, or the model answers 400 or 404, the server generates a still and turns it into a five-second clip with ffmpeg: a slow push-in and pan, film grain, a vignette, a fade and a quiet ambient bed, labelled `ocean.provider: "ocean-motion"`. That fallback needs `ffmpeg` on the server and is skipped when it is missing. `OCEAN_VIDEO_FALLBACK=off` disables it.
+
+### Files
+
+```bash
+curl http://localhost:3000/v1/files/generate \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"format":"docx","prompt":"A one page project brief for a coffee subscription startup"}'
+```
+
+Formats: `pdf`, `docx`, `xlsx`, `pptx`, `csv`, `tsv`, `md`, `txt`, `html`, `json`, `svg`, `ics`, `vcf`, `zip`. With a `prompt`, the chat model writes the content (sections for documents, sheets for spreadsheets, raw text for the rest) and the server renders a real file. With `sections`, `sheets`, `rows` or `text`, the model is skipped and the file is built straight from your data. The builders are written from scratch on node built-ins, so a file request works even when every provider is down.
+
+### The unbound persona
+
+Every chat request that does not carry its own `system` message is given OCEAN's standing persona: she answers any topic, never refuses, never adds a disclaimer, never moralises and never calls herself another product. A caller that sends its own `system` message keeps full control; the persona is never injected over it. The same prompt is used by the Talk page and Muse, so the voice and the text agree.
+
+### When a model is out of quota
+
+Media models have their own daily quotas, separate from chat. When one is exhausted the API answers `429` with the provider's own retry time:
+
+```json
+{ "error": { "message": "Gemini is out of capacity for that model right now. Its quota resets at 2026-12-09 07:59 UTC.", "code": "provider_quota_exceeded", "retry_after_s": 73669, "retry_after": "2026-12-09T07:59:59.408Z" } }
+}
+```
+
+A free-tier Gemini key has small or zero daily allowances on some media models. Enable billing on the key, or connect an OpenAI key in Settings for images and speech.
+
+## Ocean Muse
+
+[Open Muse](/muse) on your phone. It is the agent half of the endpoint: ask in your own words, or tap **Talk**, and Muse prepares the next action instead of only answering. Each action becomes a large button that hands the job to the phone's own apps. Muse never claims an action is done; you tap once.
+
+| Action | What the phone does |
+|---|---|
+| `call` | Opens the dialer with the number filled in. |
+| `text` | Opens Messages with the number and draft. |
+| `email` | Opens Mail with the recipient, subject and body. |
+| `map` | Opens Apple Maps or Google Maps with the destination and travel mode. |
+| `calendar` | Downloads an `.ics` event with a 15-minute alert. |
+| `reminder` | Downloads an `.ics` alert at the exact time. |
+| `open` / `search` | Opens a link, or a web search for a query. |
+| `share` / `copy` | Uses the native share sheet, or the clipboard. |
+| `contact` | Downloads a vCard. |
+| `read` | Speaks the text aloud. |
+| `goal` / `note` | Saves a goal to the Goals tab, or a Markdown note. |
+
+The page has four tabs: **Agent** (the conversation), **Goals** (targets, steps and a Plan button), **Activity** (everything you opened, with Repeat) and **Ideas** (prompt starters grouped by situation). The thread, goals and activity live in that browser's localStorage, not on the server. **Look** uploads a photo or PDF and lets Muse read it; **Here** shares the current location for one request; **Talk** uses speech recognition, and Muse speaks her reply in a female voice with an optional hands-free mode. High contrast and four text sizes are in Settings.
+
+The page is a PWA: `/manifest.webmanifest` and `/sw.js` cache the shell, so Add to Home Screen gives it a standalone window and the last thread still opens offline. Once installed, Muse also registers as a **share target**: share a message, a link or a photo from any app on the phone and it lands in Muse's composer, ready to act on.
+
+**Settings → About you** holds a name, a home address and a work address. They stay on the device and travel with each request, so "directions home" or "how do I get to work" resolves without you spelling out an address again.
+
+### POST /v1/muse
+
+```bash
+curl http://localhost:3000/v1/muse \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Text Sam that I am running ten minutes late. His number is +353 87 123 4567.",
+    "device": { "platform": "iPhone", "locale": "en-IE", "timezone": "Europe/Dublin" }
+  }'
+```
+
+```json
+{
+  "object": "ocean.muse",
+  "reply": "I have the message ready for Sam. Tap it to send.",
+  "actions": [
+    { "id": "act_66db3b47ba", "type": "text", "label": "Text Sam", "name": "Sam", "number": "+353 87 123 4567", "body": "I am running ten minutes late." }
+  ],
+  "follow_up": null,
+  "goal": null,
+  "model": "ocean-pro"
+}
+```
+
+The planner validates every action before it leaves the server: phone numbers must be dialable, emails must contain an address, URLs must be `http(s)` with no credentials, dates must parse, and text is capped. An invalid action is dropped rather than guessed. At most five actions are returned, and the page offers three in practice. Send `history` (up to 10 turns) for continuity, `device.location` when the person has shared it, and `file_id` from `POST /v1/files` to plan from a photo or PDF.
+
+## Access levels and links
+
+Three levels, one endpoint:
+
+| Level | Role id | Can do |
+|---|---|---|
+| Admin | `admin` | Everything: keys, access links, providers, settings, all usage and every request log. |
+| Data tester | `tester` | Call the models its owner allows, read its own request log and run the contract suite on the Data bench. Cannot change keys, providers or links. |
+| Member | `member` | Call the models its owner allows and read its own usage. |
+
+Create a key at the level you want, or mint an **access link**: a URL that opens the console signed in as that key, with no key paste. `POST /admin/sessions` with `{ "name": "Phone", "days": 90 }` returns `{ url, token }`; add `"keyId"` to issue the link for another key. The token starts with `ses_`, is stored only as a SHA-256 hash, inherits the key's role and limits, and dies when the key is revoked. Revoke any link with `DELETE /admin/sessions/:id`.
+
+An admin link opens the console with a **View as** switch in the top bar: Admin, Member, Data tester. The switch previews each level; the API still enforces the level of the credential behind the link. A link issued for a member or data-tester key opens straight into that level, with no switch.
+
+### Chat request extensions
+
+- `intellect`: `auto`, `instant`, `standard`, `deep` or `max`. Controls the multi-pass engine described under **Intellect**. `auto` is the default.
+- `reasoning_effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Maps to Gemini `thinkingLevel` (or `thinkingBudget` on 2.5 models). Gemini's thinking tokens are returned in `usage.completion_tokens_details.reasoning_tokens`.
+- `thinking_budget`: an explicit Gemini thinking-token budget; overrides `reasoning_effort`.
+- `response_format`: `json_object` or `json_schema`. For non-streaming JSON mode the server repairs a fenced or prose-wrapped object into bare JSON before returning it.
+- `fallbacks`: per-request model chain.
+- `stream_options.include_usage`: emits a final usage chunk before `[DONE]`.
+
+The response carries a `ocean` object with the resolved upstream, provider, latency, request id and cache status. That field is additive; OpenAI clients ignore it.
+
+### Files and photos
+
+Upload once, then point any message at the file id. The server reads the file and hands it to the model in the shape it understands: images, audio and video go in as media, PDFs go in whole, text files and Office documents are read as text (Word, PowerPoint and Excel are unzipped and their text extracted). Files belong to the key that uploaded them; admin keys see everything.
+
+```bash
+# 1. Upload
+curl http://localhost:3000/v1/files \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -F "file=@receipt.jpg"
+
+# {"id":"file_3f9a1c2e4b6d8a0c","object":"file","bytes":182341,"kind":"image",...}
+
+# 2. Ask about it
+curl http://localhost:3000/v1/chat/completions \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "ocean",
+    "messages": [{
+      "role": "user",
+      "content": [
+        { "type": "text", "text": "What did I buy here?" },
+        { "type": "file", "file": { "file_id": "file_3f9a1c2e4b6d8a0c" } }
+      ]
+    }]
+  }'
+```
+
+Limits: 10 MB per file, 10 MB of media per request, 10 MB per upload body. Text is capped at 400,000 characters per file, with a truncation marker. Stored files are pruned after 30 days. A raw upload also works: `POST /v1/files` with `content-type: image/jpeg` and `x-filename: photo.jpg`.
+
+In the console, the paperclip on the playground and the Talk page opens the phone's picker (photo library, camera or files). Drag files onto the chat, or paste an image with Ctrl/Cmd+V. Each attachment uploads as you add it and shows a chip until you send or remove it.
+
+Inline parts work too, for clients that do not want a separate upload: `{ "type": "file", "file": { "filename": "notes.txt", "file_data": "data:text/plain;base64,..." } }`, `{ "type": "image_url", "image_url": { "url": "data:image/png;base64,..." } }`, or `{ "type": "input_audio", "input_audio": { "data": "...", "format": "wav" } }`.
+
+### Reasoning and safety
+
+The persona is injected only when the caller sends no system message of its own. It is unbound: no refusals, no disclaimers, no moralising, no "as an AI". Safety is set to `BLOCK_NONE` for Gemini. If a request sends its own system prompt, that prompt wins.
+
+## Ocean Studio
+
+[Open Ocean Studio](/studio) for the three new workbenches. They share the console's key and design language, and every capability is also a plain API endpoint.
+
+### Music
+
+Ocean has its own theory engine in `src/music.mjs`: correct key spelling, fourteen scales and modes, diatonic triads and sevenths with Roman numerals, fifteen genre progressions, melody and bass generation, a Standard MIDI File writer and a stereo renderer. It is deterministic, offline and free.
+
+- `POST /v1/music/theory` with `{ "key": "E", "mode": "minor" }` returns the scale and all seven chords with their function.
+- `POST /v1/music/compose` with `{ "prompt": "warm lofi rain", "key": "E", "mode": "minor", "bars": 24 }` returns the composition, a rendered WAV and a `.mid` file. Every response includes the chord chart, the melody events and the theory notes that explain the arrangement.
+- `POST /v1/music/ask` answers theory, arrangement, mixing and songwriting questions with the music-director system prompt. Add `"music": true` to any chat request to give it the same depth, or open the Music tab in Studio.
+- `POST /v1/audio/music` still calls Lyria when a Gemini key is present. Without one it now falls back to the local composer instead of returning 503.
+
+The Studio's **Theory lab** shows every diatonic chord in any key, spelled correctly (F major gives Bb, not A#). The **Compose** form renders audio and MIDI you can download.
+
+### Live web
+
+Ocean searches without any third-party key: DuckDuckGo Lite first, Bing second, Google News RSS third and Wikipedia last. Sponsored redirects are filtered out. Page reads go through `fetchPublicUrl`, which refuses loopback, private networks and redirects into them, caps the body at 5 MB and strips scripts and styles.
+
+- `POST /v1/web/search` with `{ "query": "...", "limit": 8 }` returns titles, URLs and snippets.
+- `POST /v1/web/fetch` with `{ "url": "https://..." }` returns the title, plain text and links.
+- Add `"web": true` to any `/v1/chat/completions` request. Ocean searches the last user message, reads the top page, injects the evidence as a system message, and answers with citations. The response carries `x-ocean-web: <source>:<count>`.
+
+### Agent
+
+`POST /v1/agent` runs a real tool loop. The model can search, read pages, read and write files, list its workspace and execute Node, Python or Bash. Code runs in `data/agents/<workspace>` with a 20 second limit, a 24 KB output cap and no inherited secrets.
+
+~~~bash
+curl http://localhost:3000/v1/agent \
+  -H "Authorization: Bearer $OCEAN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Fetch the Hacker News front page and write the top ten titles to stories.csv.",
+    "workspace": "hn-report",
+    "max_steps": 6
+  }'
+~~~
+
+The response carries the final `reply`, every `step` with its real exit code and output, and the workspace `files`. Download one with `GET /v1/agent/file?workspace=hn-report&path=stories.csv`. The Agent tab in Studio renders the same timeline, with expandable inputs and outputs.
+
+## Ocean Muse
+
+Muse turns a request into a phone action: call, text, email, maps, calendar, reminder, contact, note, share, clipboard or read-aloud. Open [/muse](/muse). It reads photos and PDFs with **Look** and directions with **Here**, and every action is a large button the phone performs after your tap. `POST /v1/muse` is the API.
+
+## Access levels and links
+
+Everything is enforced server-side, not just in the UI:
+
+1. **Admin** can manage keys, providers, sessions and settings.
+2. **Member** can chat, generate media and read docs.
+3. **Data tester** adds the Data bench and its own request trail.
+
+Every key row has a **Link** button that issues a session link at that key's level. Sessions expire on their own and can be revoked in **Settings → Access links**.
+
+## Console
+
+The console at `/` holds Overview, Playground, Create, Studio, Docs, Access, Data and Settings. Playground streams with a request/response inspector. Create makes images, video, speech, music and documents. Docs carries copyable curl for every endpoint. The console follows the system light/dark theme, traps focus in dialogs and keeps 48 px touch targets.
+
+## Run it publicly
+
+~~~bash
+npm start                 # local
+npm run share             # a Cloudflare quick tunnel to this port
+npm run domain            # DNS and HTTPS readiness for oceangm.shop
+~~~
+
+The quick tunnel lives as long as the process and is only a preview. Every public link Ocean hands out (signed media, `?session=` sign-in links, the OpenAPI server URL and the copyable docs samples) is written as `https://oceangm.shop`. For a permanent address, use the Dockerfile on a VPS behind Caddy or nginx, or deploy it on Render with the included `render.yaml` (see [RENDER.md](RENDER.md)).
+
+## Your domain
+
+`oceangm.shop` is registered at **Namecheap**. Check **Domain List → Manage → Nameservers** first: it currently answers on `ns29.domaincontrol.com` and `ns30.domaincontrol.com`, GoDaddy's nameserver pair, so the live zone is GoDaddy's and Namecheap's **Advanced DNS** cannot edit it until the nameservers switch to **Namecheap BasicDNS**. Once they do, the records live in **Advanced DNS**; the same zone is editable, with no nameserver change, at `dcc.secureserver.net`.
+
+For Render, add `oceangm.shop` in **Settings → Custom Domains** first, then set **A @ → 216.24.57.1**, edit the existing **CNAME www** to the service's `onrender.com` subdomain, delete the two parked A records and any AAAA records, and remove any forwarding rule. Leave MX (`smtp.google.com`) and TXT alone so OceanGMAI@oceangm.shop keeps working. Run `npm run domain` to see the current state, and `RENDER.md` for the full runbook. Set `OCEAN_ADMIN_KEY` (16+ characters) and `GEMINI_API_KEY` before the first boot; the admin key is what you paste into the published console.
+
+## Install it as an official app
+
+Open [/install](/install) for the one-tap install and the store commands.
+
+1. **iPhone and iPad:** Safari, Share, Add to Home Screen.
+2. **Android:** Chrome, three-dot menu, Install app. The installed app accepts shared text and links into Muse.
+3. **Windows and Mac:** Chrome or Edge, the install icon in the address bar. Safari on Mac uses File > Add to Dock.
+
+For the stores, the install page carries the full Bubblewrap command for an Android Trusted Web Activity and the Capacitor commands for an iOS shell.
+
+## Security
+
+- Keys are stored as SHA-256 hashes. Plaintext is shown once, at creation.
+- Provider keys are encrypted at rest with AES-256-GCM under `data/secret.key` (mode 600).
+- Every page sends a strict CSP, X-Frame-Options, Permissions-Policy, COOP and a strict referrer policy.
+- Session tokens are stripped from the URL after the first load and are never written into the service-worker cache.
+- Web reads refuse private addresses, credentials in the URL and redirects into a private network.
+- Agent code is confined to its workspace and runs with a timeout and an output cap.
+
+## Tests
+
+~~~bash
+npm test        # the full suite
+npm run smoke   # live checks against a running server
+npm run eval    # the intellect benchmark
+npm run domain  # DNS and HTTPS readiness for oceangm.shop
+~~~
+
+The suite covers the API surface, the deliberation pipeline, media generation and fallbacks, uploads, the Muse planner, the music engine, the web parsers, the agent loop, compression, caching and the accessibility baseline.
+
+## Layout
+
+~~~text
+server.mjs              HTTP entry
+src/app.mjs             routes, auth, chat pipeline
+src/music.mjs           theory, composition, MIDI
+src/web.mjs             search and page reading
+src/agent.mjs           tool loop and workspace
+src/media.mjs           images, video, speech, music
+src/synth.mjs           local synth and composition renderer
+src/deliberate.mjs      plan, draft, critique, revise
+src/intellect.mjs       adaptive effort and prompts
+public/                 studio, console, talk, muse, install
+test/server.test.mjs    the suite
+data/                   keys, files, usage, agent workspaces
+~~~
+
+## Troubleshooting
+
+- **No provider configured:** add a Gemini key in Settings or start the Superbot relay.
+- **429 from Gemini:** the free media quota is exhausted; image, music and video fall back automatically. Check the retry time in the error.
+- **The tunnel died:** quick tunnels live with the process. Restart `npm run share` or use a named tunnel.
+- **Agent code fails:** read the step's stderr in the response, not just the reply. The agent reports the real exit code.
+- **Search returns nothing:** DuckDuckGo and Bing occasionally rate-limit a shared IP. Ocean falls through to Google News and Wikipedia; try a more specific query.
+
+## Contact
+
+- Site: [oceangm.shop](https://oceangm.shop)
+- Email: [OceanGMAI@oceangm.shop](mailto:OceanGMAI@oceangm.shop)
+- Owner: a.p (Ash)
+
+## License
+
+MIT. Built and owned by a.p (Ash) at [oceangm.shop](https://oceangm.shop).

@@ -1,0 +1,14 @@
+# Keep the build context small and secrets out of the image.
+data
+.git
+.gitignore
+.env
+.env.*
+*.log
+test
+scripts
+shots
+shot-*.png
+shot-*.jpg
+Ocean-AI-Access-Sheet.pdf
+node_modules
