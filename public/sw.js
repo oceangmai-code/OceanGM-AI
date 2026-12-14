@@ -1,5 +1,5 @@
 /* Ocean AI app shell. Bump the version when the shell changes. */
-const CACHE = "ocean-shell-v20";
+const CACHE = "ocean-shell-v21";
 const SHELL = [
   "/", "/styles.css", "/ocean.css", "/app.js",
   "/talk", "/talk.css", "/talk.js",

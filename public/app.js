@@ -2228,7 +2228,7 @@ async function renderSettingsView() {
         </div>
         <div class="field"><label for="brain-model">Brain model <span class="tiny muted">optional</span></label><input id="brain-model" placeholder="e.g. gemini-4-hydrogen or qwen3:8b" value="${escapeHtml(brain.model || "")}" spellcheck="false"><span class="hint">The model id your brain serves. Ocean, Ocean Pro and Ocean Fast try it first.</span></div>
         <div class="row wrap" style="gap:8px"><button class="btn primary" id="save-brain">Save brain</button><button class="btn ghost" id="test-brain">Test brain</button></div>
-        <p class="tiny muted" style="margin-top:10px">On Render, set <code>OCEAN_BRAIN_KEY</code>. Add <code>OCEAN_BRAIN_BASE_URL</code> and <code>OCEAN_BRAIN_MODEL</code> for a custom endpoint. Environment variables win over anything saved here.</p>
+        <p class="tiny muted" style="margin-top:10px">On Render, set <code>OCEAN_BRAIN_KEY</code>. Add <code>OCEAN_BRAIN_BASE_URL</code> and <code>OCEAN_BRAIN_MODEL</code> for a custom endpoint. From a script, <code>POST /admin/brain</code> with your admin key and <code>{"apiKey":"…"}</code> does the same.</p>
       </section>
 
       <div class="grid-2 mt-16">
