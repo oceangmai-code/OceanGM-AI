@@ -11,7 +11,10 @@ the `node` user.
 
 ## 1. Put the code in a Git repo
 
-Render deploys from GitHub, GitLab or Bitbucket. From this folder:
+This code is already pushed to
+[oceangmai-code/OceanGM-AI](https://github.com/oceangmai-code/OceanGM-AI), so
+this step is done. If you fork it or push a copy somewhere else, Render deploys
+from any GitHub, GitLab or Bitbucket repo:
 
 ```bash
 git init

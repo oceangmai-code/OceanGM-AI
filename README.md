@@ -6,6 +6,10 @@ A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, 
 
 **Built and owned by a.p (Ash).** [oceangm.shop](https://oceangm.shop) · [OceanGMAI@oceangm.shop](mailto:OceanGMAI@oceangm.shop)
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/oceangmai-code/OceanGM-AI)
+
+One click above deploys this repo to Render as a Docker service with a persistent disk. The full walkthrough is in [RENDER.md](/RENDER.md).
+
 The API runs on Node 22 with **zero npm dependencies**. It listens on port 3000, stores its state in `data/`, and can route to:
 
 - **Gemini 4 Carbon / Neon / Hydrogen** through your own Google AI Studio key (native API, full thinking controls).
