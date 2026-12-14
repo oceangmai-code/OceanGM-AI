@@ -141,7 +141,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
   flex: 1;
   min-width: 0;
   height: 44px;
-  background: #0B110D;
+  background: var(--surface);
   border: 1px solid var(--line-2);
   border-radius: 10px;
   padding: 0 13px;
@@ -546,13 +546,13 @@ td .subtle { color: var(--muted-2); font-size: 11px; }
 @keyframes blip { 0%, 60%, 100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 .composer { flex: 0 0 auto; border-top: 1px solid var(--line); padding: 11px 13px 13px; display: flex; flex-direction: column; gap: 8px; }
 .composer-row { display: flex; gap: 8px; align-items: flex-end; }
-.attach-btn { width: 42px; height: 42px; flex: 0 0 auto; border-radius: 10px; border: 1px solid var(--line-2); background: #0B110D; color: var(--muted); display: grid; place-items: center; padding: 0; transition: color .15s, border-color .15s, background .15s; }
+.attach-btn { width: 42px; height: 42px; flex: 0 0 auto; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface); color: var(--muted); display: grid; place-items: center; padding: 0; transition: color .15s, border-color .15s, background .15s; }
 .attach-btn:hover { color: var(--text); border-color: var(--muted); background: var(--surface-2); }
 .attach-btn svg { width: 18px; height: 18px; }
 .pending { display: flex; gap: 8px; overflow-x: auto; padding: 1px 0 3px; scrollbar-width: none; }
 .pending.hidden { display: none; }
 .pending::-webkit-scrollbar { display: none; }
-.attachment { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; max-width: 230px; padding: 5px 6px; border: 1px solid var(--line-2); border-radius: 9px; background: #0B110D; }
+.attachment { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; max-width: 230px; padding: 5px 6px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--surface); }
 .attachment.uploading { opacity: .65; }
 .attachment.error { border-color: rgba(229, 103, 92, .6); }
 .attachment-thumb { width: 30px; height: 30px; flex: 0 0 auto; border-radius: 6px; overflow: hidden; display: grid; place-items: center; background: rgba(0, 0, 0, .35); color: var(--muted-2); font-family: var(--mono); font-size: 9px; }
@@ -566,7 +566,7 @@ td .subtle { color: var(--muted-2); font-size: 11px; }
 .msg-attachments img { width: 112px; height: 112px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line-2); }
 .msg-file { font-family: var(--mono); font-size: 10.5px; color: var(--muted); border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 7px; }
 .chat-panel.dragging { outline: 2px dashed var(--amber); outline-offset: -9px; border-radius: 12px; }
-.composer textarea { flex: 1; min-height: 42px; max-height: 140px; resize: none; background: #0B110D; border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; color: var(--text); outline: none; }
+.composer textarea { flex: 1; min-height: 42px; max-height: 140px; resize: none; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; color: var(--text); outline: none; }
 .composer textarea:focus { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(242, 169, 59, .1); }
 .composer textarea::placeholder { color: var(--muted-2); }
 .send-btn { width: 42px; height: 42px; flex: 0 0 auto; border-radius: 10px; border: 1px solid var(--amber); background: var(--amber); color: #1B1205; display: grid; place-items: center; padding: 0; }
@@ -612,7 +612,7 @@ td .subtle { color: var(--muted-2); font-size: 11px; }
 .field input, .field select, .field textarea {
   width: 100%;
   height: 38px;
-  background: #0B110D;
+  background: var(--surface);
   border: 1px solid var(--line-2);
   border-radius: 8px;
   padding: 0 10px;
@@ -855,7 +855,7 @@ a.nav-item:hover, a.tab-item:hover { text-decoration: none; }
 .kind-tab:hover { color: var(--text); background: rgba(255,255,255,.045); }
 .kind-tab.active { background: var(--amber); color: #1B1205; font-weight: 600; }
 #create-form { display: flex; flex-direction: column; gap: 12px; }
-#create-prompt { width: 100%; min-height: 92px; resize: vertical; background: #0B110D; border: 1px solid var(--line-2); border-radius: 10px; padding: 12px 13px; color: var(--text); font-size: 13.5px; line-height: 1.5; outline: none; }
+#create-prompt { width: 100%; min-height: 92px; resize: vertical; background: var(--surface); border: 1px solid var(--line-2); border-radius: 10px; padding: 12px 13px; color: var(--text); font-size: 13.5px; line-height: 1.5; outline: none; }
 #create-prompt:focus { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(242,169,59,.1); }
 #create-prompt::placeholder { color: var(--muted-2); }
 .create-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
@@ -869,7 +869,7 @@ a.nav-item:hover, a.tab-item:hover { text-decoration: none; }
 .create-note { color: var(--muted-2); font-size: 11.5px; margin-top: 8px; }
 .result-card { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; background: #080D0A; overflow: hidden; }
 .result-media { display: block; width: 100%; max-height: 420px; object-fit: contain; background: #050806; }
-.result-media.audio { padding: 18px; height: 92px; background: #0B110D; }
+.result-media.audio { padding: 18px; height: 92px; background: var(--surface); }
 .result-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .result-name { font-family: var(--mono); font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .result-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -898,7 +898,7 @@ a.nav-item:hover, a.tab-item:hover { text-decoration: none; }
   width: 100%;
   font-size: 10.5px;
   padding: 6px 7px;
-  background: #0B110D;
+  background: var(--surface);
   border: 1px solid var(--line-2);
   border-radius: 8px;
   color: var(--muted);

@@ -229,7 +229,7 @@ img { max-width: 100%; height: auto; }
 .icon-btn svg { width: 20px; height: 20px; }
 .icon-btn.off { color: var(--muted-2); }
 
-input[type="text"], input[type="password"], input[type="search"],
+input:not([type]), input[type="text"], input[type="password"], input[type="search"],
 input[type="email"], input[type="date"], input[type="number"], textarea, select {
   min-height: var(--tap);
   width: 100%;

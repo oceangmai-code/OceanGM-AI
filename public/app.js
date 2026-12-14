@@ -143,7 +143,7 @@ function wireGlobal() {
     }
   });
   document.addEventListener("click", (event) => {
-    const copy = event.target.closest("[data-copy]");
+    const copy = event.target.closest("[data-copy], [data-copy-text]");
     if (copy) {
       const target = copy.dataset.copy;
       const text = target ? (document.querySelector(target)?.textContent || "") : copy.dataset.copyText || "";
@@ -322,19 +322,19 @@ async function renderAdminOverview() {
     const today = data.today || { requests: 0, tokens: 0, costUsd: 0 };
     const cache = data.cache || { hits: 0, misses: 0 };
     const hitRate = cache.hits + cache.misses > 0 ? Math.round((cache.hits / (cache.hits + cache.misses)) * 100) : 0;
-    const providers = data.providers || [];
+    const providers = (data.providers || []).filter((provider) => provider.id !== "brain");
     const series = data.usage?.series || [];
     const mix = data.usage?.model_mix || [];
     const recent = data.recent || [];
     const baseUrl = PUBLIC_ORIGIN + "/v1";
-    const gemini = providers.find((provider) => provider.id === "gemini");
+    const brain = data.brain || {};
 
     container.innerHTML = `
       <section class="hero">
         <div>
           <span class="eyebrow">Live endpoint</span>
           <h2>One key. Every Gemini 4 model.</h2>
-          <p>Your API is serving on <span class="mono">${escapeHtml(baseUrl)}</span>. Point any OpenAI client at this URL and go. ${gemini?.configured ? "Gemini 4 Carbon is connected directly." : "Add your own Gemini key and ocean-pro runs Gemini 4 Carbon directly; until then the relay serves the same API through the models your account already has."}</p>
+          <p>Your API is serving on <span class="mono">${escapeHtml(baseUrl)}</span>. Point any OpenAI client at this URL and go. ${brain.configured ? "Ocean has a brain: " + escapeHtml(brain.provider === "brain" ? brain.baseUrl || "a custom endpoint" : "Google Gemini, native") + "." : "Connect a brain key in Settings and Ocean answers with a real model."}</p>
           <div class="hero-actions">
             <button class="btn primary" id="go-play">Open playground</button>
             <button class="btn ghost" id="go-create">Create an image, video or file</button>
@@ -371,7 +371,7 @@ curl $OCEAN_BASE/chat/completions \\
         <a class="btn primary" href="/muse">Open Muse</a>
       </section>
 
-      ${gemini?.configured ? "" : `<div class="notice"><span class="dot wait"></span><div><strong>Gemini direct is not connected.</strong> Paste a Google AI Studio key in Settings and ocean-pro will pin to Gemini 4 Carbon with no relay in the middle.</div><button class="btn sm" id="connect-gemini">Connect Gemini</button></div>`}
+      ${brain.configured ? "" : `<div class="notice"><span class="dot wait"></span><div><strong>Ocean has no brain yet.</strong> Paste a Gemini key, or any OpenAI-compatible key and base URL, in Settings. Until then the relay serves the same API through the models your account already has.</div><button class="btn sm" id="connect-gemini">Connect the brain</button></div>`}
 
       <div class="stat-grid">
         <div class="stat"><div class="stat-label">Requests · 14 days</div><div class="stat-value">${num(totals.requests)}</div><div class="stat-foot"><strong>${num(today.requests)}</strong> today</div></div>
@@ -417,7 +417,7 @@ curl $OCEAN_BASE/chat/completions \\
     $("#connect-gemini")?.addEventListener("click", () => {
       setView("settings");
       setTimeout(() => {
-        const input = document.querySelector('[data-provider="gemini"] [data-provider-key]');
+        const input = document.querySelector("#brain-key");
         input?.scrollIntoView({ block: "center", behavior: "smooth" });
         input?.focus();
       }, 120);
@@ -1937,6 +1937,15 @@ function renderDocs() {
   const modelList = aliases.length ? aliases : (state.status?.models || []);
   const snippets = docsSnippets(base);
   const active = snippets[state.docsTab] || snippets.curl;
+  const localCurl = [
+    "curl http://localhost:3000/v1/chat/completions \\",
+    '  -H "Authorization: Bearer $(cat data/ADMIN_KEY.txt)" \\',
+    '  -H "Content-Type: application/json" \\',
+    "  -d '{",
+    '    "model": "ocean",',
+    '    "messages": [{ "role": "user", "content": "Hello, Ocean." }]',
+    "  }'",
+  ].join("\n");
   container.innerHTML = `
     <div class="docs-top"><div><span class="eyebrow">Reference</span><h2>Wire it up in a minute.</h2><p>OpenAI-compatible at ${escapeHtml(base)}. Point any client at it, or use the native endpoint.</p></div><a class="btn" href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI 3.1</a></div>
     <div class="grid-2">
@@ -1962,6 +1971,12 @@ function renderDocs() {
         <div class="check-row"><span>Exact-match cache</span><span class="badge ok">temperature 0</span></div>
       </section>
     </div>
+
+    <section class="card mt-16">
+      <div class="card-head"><div><h2 class="card-title">Local quick start</h2><p class="card-sub">The exact call, against the copy running on this machine.</p></div><button class="btn sm ghost copy-chip" data-copy-text="${escapeHtml(localCurl)}">Copy</button></div>
+      <pre class="code">${escapeHtml(localCurl)}</pre>
+      <p class="tiny muted" style="margin-top:10px">On first boot the server writes its admin key to <code>data/ADMIN_KEY.txt</code>, so the header reads it straight off disk. Swap the host for <code>https://oceangm.shop/v1</code> once the domain is attached, and use a member key for clients you hand out.</p>
+    </section>
 
     <section class="card mt-16">
       <div class="card-head"><div><h2 class="card-title">Intellect</h2><p class="card-sub">A single call is one sample. These modes spend more inference on the requests that need it.</p></div></div>
@@ -2192,13 +2207,33 @@ async function renderSettingsView() {
     state.sessions = sessionData?.data || [];
     const config = configData.config;
     state.settings = config;
-    const providers = Object.values(config.providers || {});
+    const brain = config.brain || {};
+    const brainSource = brain.provider === "brain"
+      ? (brain.baseUrl || "Custom endpoint")
+      : brain.provider === "gemini" ? "Google Gemini, native" : "Not connected";
+    const providers = Object.values(config.providers || {}).filter((provider) => provider.id !== "brain");
     const health = new Map((overview.providers || []).map((provider) => [provider.id, provider.health || {}]));
     const aliases = state.models.filter((model) => model.ocean?.alias || model.owned_by === "ocean");
     container.innerHTML = `
-      <div class="grid-2">
+      <section class="card">
+        <div class="card-head">
+          <div><h2 class="card-title">Brain</h2><p class="card-sub">The one key Ocean thinks with. Google Gemini by default, or any OpenAI-compatible endpoint.</p></div>
+          <span class="badge ${brain.configured ? "ok" : "err"}">${brain.configured ? "Connected" : "No key"}</span>
+        </div>
+        <div class="check-row"><span>Source</span><span class="mono tiny">${escapeHtml(brainSource)}</span></div>
+        <div class="check-row"><span>Brain model</span><span class="mono tiny">${escapeHtml(brain.model || "alias default")}</span></div>
+        <div class="grid-2 mt-16">
+          <div class="field"><label for="brain-key">Brain key</label><input id="brain-key" type="password" placeholder="${brain.configured ? "configured — paste a new key to replace" : "paste a Gemini key, or any OpenAI-compatible key"}" autocomplete="off" spellcheck="false"><span class="hint">Stored encrypted in <code>data/config.json</code>, never returned to the browser.</span></div>
+          <div class="field"><label for="brain-base">Base URL <span class="tiny muted">optional</span></label><input id="brain-base" placeholder="blank = Google Gemini native" value="${escapeHtml(brain.provider === "brain" ? brain.baseUrl || "" : "")}" spellcheck="false"><span class="hint">Set this to point the brain at any OpenAI-compatible server.</span></div>
+        </div>
+        <div class="field"><label for="brain-model">Brain model <span class="tiny muted">optional</span></label><input id="brain-model" placeholder="e.g. gemini-4-hydrogen or qwen3:8b" value="${escapeHtml(brain.model || "")}" spellcheck="false"><span class="hint">The model id your brain serves. Ocean, Ocean Pro and Ocean Fast try it first.</span></div>
+        <div class="row wrap" style="gap:8px"><button class="btn primary" id="save-brain">Save brain</button><button class="btn ghost" id="test-brain">Test brain</button></div>
+        <p class="tiny muted" style="margin-top:10px">On Render, set <code>OCEAN_BRAIN_KEY</code>. Add <code>OCEAN_BRAIN_BASE_URL</code> and <code>OCEAN_BRAIN_MODEL</code> for a custom endpoint. Environment variables win over anything saved here.</p>
+      </section>
+
+      <div class="grid-2 mt-16">
         <section class="card">
-          <div class="card-head"><div><h2 class="card-title">Providers</h2><p class="card-sub">The relay is local; Gemini direct is one key away.</p></div></div>
+          <div class="card-head"><div><h2 class="card-title">Providers</h2><p class="card-sub">Extra routes for specific model ids.</p></div></div>
           <div class="stack">
             ${providers.map((provider) => providerCard(provider, health.get(provider.id) || {})).join("")}
           </div>
@@ -2287,6 +2322,43 @@ function providerCard(provider, health) {
 }
 
 function wireSettings(config) {
+  $("#save-brain")?.addEventListener("click", async () => {
+    const button = $("#save-brain");
+    button.disabled = true;
+    try {
+      const body = {
+        baseUrl: $("#brain-base").value.trim(),
+        model: $("#brain-model").value.trim(),
+      };
+      const key = $("#brain-key").value.trim();
+      if (key) body.apiKey = key;
+      await api("/admin/brain", { method: "POST", body });
+      toast("Brain saved");
+      renderSettingsView();
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("#test-brain")?.addEventListener("click", async () => {
+    const button = $("#test-brain");
+    button.disabled = true;
+    try {
+      const result = await api("/admin/brain/test", { method: "POST" });
+      if (!result.ok) {
+        toast("Brain: " + result.error);
+      } else if (result.model) {
+        toast("Brain: " + num(result.models) + " models, model " + (result.model_found ? "found" : "not listed") + " in " + num(result.latency_ms) + "ms");
+      } else {
+        toast("Brain: " + num(result.models) + " models in " + num(result.latency_ms) + "ms");
+      }
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
   $$("[data-provider-save]").forEach((button) => {
     button.addEventListener("click", async () => {
       const id = button.dataset.providerSave;
@@ -2667,5 +2739,5 @@ function timeAgo(iso) {
 window.__ocean = { state, authenticate, setView, openMoreSheet, closeMoreSheet };
 
 function providerName(id) {
-  return { relay: "Superbot relay", gemini: "Google Gemini", openai: "OpenAI", openrouter: "OpenRouter", groq: "Groq" }[id] || id;
+  return { relay: "Superbot relay", brain: "Ocean Brain", gemini: "Google Gemini", openai: "OpenAI", openrouter: "OpenRouter", groq: "Groq" }[id] || id;
 }

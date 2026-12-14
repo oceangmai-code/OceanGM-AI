@@ -7,9 +7,11 @@ import {
   ALIASES,
   ROOT,
   VERSION,
+  brainReady,
   loadConfig,
   pricingFor,
   providerOrder,
+  publicBrain,
   publicConfig,
   publicProviders,
   resolveAlias,
@@ -186,6 +188,9 @@ class App {
       { method: "PATCH", path: "/admin/config", auth: true, admin: true, body: true, handler: this.adminConfigPatch },
       { method: "POST", path: "/admin/providers/:id", auth: true, admin: true, body: true, handler: this.adminProviderUpdate },
       { method: "POST", path: "/admin/providers/:id/test", auth: true, admin: true, handler: this.adminProviderTest },
+      { method: "GET", path: "/admin/brain", auth: true, admin: true, handler: this.adminBrain },
+      { method: "POST", path: "/admin/brain", auth: true, admin: true, body: true, handler: this.adminBrainUpdate },
+      { method: "POST", path: "/admin/brain/test", auth: true, admin: true, handler: this.adminBrainTest },
       { method: "GET", path: "/admin/requests", auth: true, admin: true, handler: this.adminRequests },
       { method: "GET", path: "/admin/usage", auth: true, admin: true, handler: this.adminUsage },
       { method: "GET", path: "/admin/usage/export", auth: true, admin: true, handler: this.adminUsageExport },
@@ -2452,6 +2457,10 @@ class App {
       providers: Object.fromEntries(
         Object.entries(publicProviders(this.config)).map(([id, p]) => [id, { configured: p.configured, enabled: p.enabled }])
       ),
+      brain: (() => {
+        const brain = publicBrain(this.config);
+        return { configured: brain.configured, provider: brain.provider, model: brain.model };
+      })(),
       capabilities: {
         streaming: true,
         tools: true,
@@ -2712,6 +2721,7 @@ class App {
         now: nowIso(),
       },
       providers,
+      brain: publicBrain(this.config),
       models: {
         aliases: Object.values(ALIASES).map((alias) => ({
           id: alias.id,
@@ -2869,6 +2879,9 @@ class App {
       }
       patch.defaultModel = body.defaultModel.trim().slice(0, 200);
     }
+    if (body.brainModel !== undefined) {
+      patch.brainModel = String(body.brainModel == null ? "" : body.brainModel).trim().slice(0, 200) || null;
+    }
     if (body.fallbacks != null) {
       if (!Array.isArray(body.fallbacks) || body.fallbacks.some((id) => typeof id !== "string")) {
         throw new HttpError(400, "fallbacks must be an array of model ids.", { param: "fallbacks" });
@@ -2970,6 +2983,86 @@ class App {
         latency_ms: Date.now() - started,
         error: error?.message || String(error),
         code: error?.code || "provider_test_failed",
+      });
+    }
+  }
+
+  async adminBrain(ctx) {
+    sendJson(ctx.res, 200, { object: "ocean.brain", brain: publicBrain(this.config) });
+  }
+
+  async adminBrainUpdate(ctx) {
+    const body = ctx.body || {};
+    const apiKey = body.apiKey != null ? String(body.apiKey).trim() : null;
+    const hasBase = Object.prototype.hasOwnProperty.call(body, "baseUrl");
+    const baseUrl = String(body.baseUrl || "").trim().replace(/\/+$/, "");
+    const model = body.model != null ? String(body.model).trim() : null;
+    if (hasBase && baseUrl && !/^https?:\/\//i.test(baseUrl)) {
+      throw new HttpError(400, "baseUrl must start with http:// or https://", { param: "baseUrl" });
+    }
+
+    if (hasBase && baseUrl) {
+      // A custom OpenAI-compatible brain. Keeping the existing key when the
+      // field is left blank is deliberate: it lets the owner change the URL
+      // or model without retyping the secret.
+      this.config.providers.brain.baseUrl = baseUrl;
+      if (apiKey) setProviderKey(this.config, "brain", apiKey);
+      else this.config.providers.brain.enabled = brainReady(this.config);
+    } else if (hasBase) {
+      // Blank base URL means native Gemini. Clearing the custom brain's key
+      // too stops a stale key from reappearing if a URL is set later.
+      this.config.providers.brain.baseUrl = "";
+      setProviderKey(this.config, "brain", "");
+      if (apiKey) setProviderKey(this.config, "gemini", apiKey);
+    } else if (apiKey) {
+      if (brainReady(this.config)) setProviderKey(this.config, "brain", apiKey);
+      else setProviderKey(this.config, "gemini", apiKey);
+    }
+
+    if (model !== null) this.config.brainModel = model.slice(0, 200) || null;
+
+    saveConfig(this.config);
+    this.providers = createProviders(this.config);
+    this.catalogs.brain = [];
+    sendJson(ctx.res, 200, { object: "ocean.brain", brain: publicBrain(this.config) });
+  }
+
+  async adminBrainTest(ctx) {
+    const brain = publicBrain(this.config);
+    if (!brain.configured) {
+      throw new HttpError(400, "No brain key yet. Paste one first.", { code: "brain_not_configured" });
+    }
+    const provider = this.providers[brain.provider];
+    if (!usable(provider)) {
+      throw new HttpError(400, "The brain has no key yet.", { code: "brain_not_configured" });
+    }
+    const started = Date.now();
+    try {
+      const models = await provider.listModels();
+      if (brain.model) {
+        const match = models.find((model) => String(model.id || model).includes(brain.model));
+        this.catalogs[brain.provider] = models;
+        this.markProvider(brain.provider, null);
+        sendJson(ctx.res, 200, {
+          ok: true,
+          provider: brain.provider,
+          models: models.length,
+          model: brain.model,
+          model_found: Boolean(match),
+          latency_ms: Date.now() - started,
+        });
+        return;
+      }
+      this.markProvider(brain.provider, null);
+      sendJson(ctx.res, 200, { ok: true, provider: brain.provider, models: models.length, latency_ms: Date.now() - started });
+    } catch (error) {
+      this.markProvider(brain.provider, error);
+      sendJson(ctx.res, 200, {
+        ok: false,
+        provider: brain.provider,
+        latency_ms: Date.now() - started,
+        error: error?.message || String(error),
+        code: error?.code || "brain_test_failed",
       });
     }
   }

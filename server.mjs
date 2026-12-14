@@ -1,5 +1,5 @@
 import http from "node:http";
-import { ALIASES, loadConfig, VERSION } from "./src/config.mjs";
+import { ALIASES, loadConfig, publicBrain, VERSION } from "./src/config.mjs";
 import { MEDIA_ALIASES } from "./src/media.mjs";
 import { createApp } from "./src/app.mjs";
 import { log } from "./src/util.mjs";
@@ -38,10 +38,12 @@ server.listen(port, host, () => {
   const providers = Object.entries(config.providers)
     .filter(([id]) => Boolean(config._secrets?.[id]))
     .map(([id]) => id);
+  const brain = publicBrain(config);
   console.log("");
   console.log("  OCEAN AI " + VERSION);
   console.log("  local    http://localhost:" + port);
   console.log("  provider " + (providers.length ? providers.join(", ") : "none yet"));
+  console.log("  brain    " + (brain.configured ? brain.provider + (brain.model ? " · " + brain.model : "") : "not connected — paste a key in Settings"));
   console.log("  models   " + Object.keys(ALIASES).join(", "));
   console.log("  media    " + Object.keys(MEDIA_ALIASES).join(", "));
   console.log("  admin    data/ADMIN_KEY.txt (first run only)");

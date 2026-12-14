@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createApp } from "../src/app.mjs";
-import { loadConfig } from "../src/config.mjs";
+import { loadConfig, brainReady } from "../src/config.mjs";
 import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
 import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
 import { unzip } from "../src/documents.mjs";
@@ -1763,6 +1763,108 @@ describe("OCEAN AI", () => {
     assert.match(css, /prefers-color-scheme: dark/);
     assert.match(css, /--on-accent/);
     assert.match(css, /min-height: var\(--tap\)/);
+  });
+
+  describe("brain key", () => {
+    test("the brain starts on native Gemini", async () => {
+      const result = await call("/admin/brain");
+      assert.equal(result.response.status, 200);
+      assert.equal(result.payload.brain.configured, true);
+      assert.equal(result.payload.brain.provider, "gemini");
+      assert.equal(result.payload.brain.baseUrl, mockGemini.url + "/v1beta");
+      assert.equal(result.payload.brain.model, null);
+    });
+
+    test("a custom OpenAI-compatible brain is saved, tested and used by the ocean alias", async () => {
+      const saved = await call("/admin/brain", {
+        method: "POST",
+        body: { apiKey: "mock-brain-key", baseUrl: mockOpenAI.url + "/v1", model: "mock-pro" },
+      });
+      assert.equal(saved.response.status, 200);
+      assert.equal(saved.payload.brain.provider, "brain");
+      assert.equal(saved.payload.brain.configured, true);
+      assert.equal(saved.payload.brain.model, "mock-pro");
+      assert.equal(saved.payload.brain.baseUrl, mockOpenAI.url + "/v1");
+
+      const tested = await call("/admin/brain/test", { method: "POST" });
+      assert.equal(tested.response.status, 200);
+      assert.equal(tested.payload.ok, true);
+      assert.equal(tested.payload.provider, "brain");
+      assert.equal(tested.payload.models, 2);
+      assert.equal(tested.payload.model_found, true);
+
+      openAIState.calls.length = 0;
+      const chat = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "ocean", messages: [{ role: "user", content: "Hello, brain." }] },
+      });
+      assert.equal(chat.response.status, 200);
+      const call1 = openAIState.calls.find((entry) => entry.path === "/v1/chat/completions");
+      assert.ok(call1, "the brain received the chat call");
+      assert.equal(call1.body.model, "mock-pro");
+    });
+
+    test("a blank base URL returns the brain to native Gemini", async () => {
+      const saved = await call("/admin/brain", {
+        method: "POST",
+        body: { apiKey: "mock-gemini-key-2", baseUrl: "", model: "" },
+      });
+      assert.equal(saved.response.status, 200);
+      assert.equal(saved.payload.brain.provider, "gemini");
+      assert.equal(saved.payload.brain.model, null);
+      assert.equal(app.config._secrets.gemini, "mock-gemini-key-2");
+      // Put the mock key back for any later test.
+      await call("/admin/brain", { method: "POST", body: { apiKey: "mock-gemini-key", baseUrl: "" } });
+      assert.equal(app.config._secrets.gemini, "mock-gemini-key");
+    });
+
+    test("a base URL without a key leaves native Gemini in place, and with no key at all the brain is not configured", async () => {
+      const saved = await call("/admin/brain", { method: "POST", body: { baseUrl: mockOpenAI.url + "/v1" } });
+      assert.equal(saved.response.status, 200);
+      assert.equal(saved.payload.brain.provider, "gemini");
+
+      await call("/admin/providers/gemini", { method: "POST", body: { apiKey: "" } });
+      const bare = await call("/admin/brain");
+      assert.equal(bare.payload.brain.configured, false);
+      const tested = await call("/admin/brain/test", { method: "POST" });
+      assert.equal(tested.response.status, 400);
+      assert.equal(tested.payload.error.code, "brain_not_configured");
+
+      await call("/admin/brain", { method: "POST", body: { apiKey: "mock-gemini-key", baseUrl: "" } });
+      assert.equal(app.config._secrets.gemini, "mock-gemini-key");
+    });
+
+    test("OCEAN_BRAIN_KEY alone becomes the Gemini key, and the base URL makes a custom brain", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-brain-env-"));
+      const previousData = process.env.DATA_DIR;
+      const previousKey = process.env.OCEAN_BRAIN_KEY;
+      const previousBase = process.env.OCEAN_BRAIN_BASE_URL;
+      const previousModel = process.env.OCEAN_BRAIN_MODEL;
+      try {
+        process.env.DATA_DIR = dir;
+        delete process.env.OCEAN_BRAIN_BASE_URL;
+        process.env.OCEAN_BRAIN_KEY = "env-brain-key";
+        let config = loadConfig();
+        assert.equal(config._secrets.gemini, "env-brain-key");
+        assert.equal(brainReady(config), false);
+
+        process.env.OCEAN_BRAIN_BASE_URL = "https://brain.example/v1";
+        process.env.OCEAN_BRAIN_MODEL = "brain-model-1";
+        config = loadConfig();
+        assert.equal(brainReady(config), true);
+        assert.equal(config.providers.brain.baseUrl, "https://brain.example/v1");
+        assert.equal(config.brainModel, "brain-model-1");
+      } finally {
+        process.env.DATA_DIR = previousData;
+        if (previousKey === undefined) delete process.env.OCEAN_BRAIN_KEY;
+        else process.env.OCEAN_BRAIN_KEY = previousKey;
+        if (previousBase === undefined) delete process.env.OCEAN_BRAIN_BASE_URL;
+        else process.env.OCEAN_BRAIN_BASE_URL = previousBase;
+        if (previousModel === undefined) delete process.env.OCEAN_BRAIN_MODEL;
+        else process.env.OCEAN_BRAIN_MODEL = previousModel;
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
   });
 
 });

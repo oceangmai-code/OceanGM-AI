@@ -1,5 +1,5 @@
 /* Ocean AI app shell. Bump the version when the shell changes. */
-const CACHE = "ocean-shell-v17";
+const CACHE = "ocean-shell-v20";
 const SHELL = [
   "/", "/styles.css", "/ocean.css", "/app.js",
   "/talk", "/talk.css", "/talk.js",
@@ -54,7 +54,9 @@ self.addEventListener("fetch", (event) => {
   }
 
   event.respondWith(
-    caches.match(request, { ignoreSearch: true }).then((hit) => {
+    // Exact URL, query string included, so a ?v= bump always fetches the new
+    // file instead of matching the previous version in the cache.
+    caches.match(request).then((hit) => {
       if (hit) {
         fetch(request).then((response) => {
           if (response.ok) caches.open(CACHE).then((cache) => cache.put(request, response)).catch(() => {});

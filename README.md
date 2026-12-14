@@ -1,6 +1,6 @@
 # OCEAN AI
 
-**v1.3 — the Studio release.** Ocean now composes real music with its own theory engine, reads the live web, and runs an agent that writes and executes code. All three live in [Ocean Studio](/studio). See [Ocean Studio](#ocean-studio).
+**v1.4 — the Brain release.** One key now powers the whole deployment: paste it in **Settings → Brain**, or set `OCEAN_BRAIN_KEY` on the host. Point it at Google Gemini or at any OpenAI-compatible endpoint, and Ocean, Ocean Pro and Ocean Fast use it first. See [Connect a brain](#connect-a-brain).
 
 A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music, the live web and code: one key you own, streaming, tools, vision, structured output, embeddings and a console of your own.
 
@@ -62,15 +62,26 @@ reply = client.chat.completions.create(
 print(reply.choices[0].message.content)
 ```
 
-## Connect your own Gemini key
+## Connect a brain
 
-Open **Settings** in the console, find **Google Gemini**, paste a key from [Google AI Studio](https://aistudio.google.com/apikey), and press **Save**. Or set it before boot:
+The console's **Settings → Brain** panel is the one place to give Ocean its intelligence. Paste a [Google AI Studio key](https://aistudio.google.com/apikey) and press **Save brain**, and `ocean-pro` calls `gemini-4-carbon` directly. Or set it before boot, with either name:
 
 ```bash
-GEMINI_API_KEY=... npm start
+OCEAN_BRAIN_KEY=... npm start     # same thing as GEMINI_API_KEY
 ```
 
-With a key present, `ocean-pro` calls `gemini-4-carbon` directly and `ocean-embed` turns on. Without one, the relay still serves the same API through whatever models your Superbot account has; Gemini models that the relay cannot reach fall through to the next model in the chain.
+To point the brain at any OpenAI-compatible server instead, give it a base URL and a model id. Three variables do it:
+
+```bash
+OCEAN_BRAIN_KEY=... \
+OCEAN_BRAIN_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai \
+OCEAN_BRAIN_MODEL=gemini-4-hydrogen \
+npm start
+```
+
+`ocean`, `ocean-pro` and `ocean-fast` then try your brain model first. The explicit Gemini tier names (`ocean-hydrogen`, `ocean-neon`) keep their own targets. Check it with `curl -H "Authorization: Bearer $(cat data/ADMIN_KEY.txt)" http://localhost:3000/admin/brain` or the **Test brain** button.
+
+With no key at all, the relay still serves the same API through whatever models your Superbot account has; Gemini models that the relay cannot reach fall through to the next model in the chain.
 
 Provider keys pasted in the console are encrypted at rest with AES-256-GCM under `data/secret.key` (mode 600). They are never returned by an endpoint.
 
@@ -447,7 +458,7 @@ The quick tunnel lives as long as the process and is only a preview. Every publi
 
 `oceangm.shop` is registered at **Namecheap**. Check **Domain List → Manage → Nameservers** first: it currently answers on `ns29.domaincontrol.com` and `ns30.domaincontrol.com`, GoDaddy's nameserver pair, so the live zone is GoDaddy's and Namecheap's **Advanced DNS** cannot edit it until the nameservers switch to **Namecheap BasicDNS**. Once they do, the records live in **Advanced DNS**; the same zone is editable, with no nameserver change, at `dcc.secureserver.net`.
 
-For Render, add `oceangm.shop` in **Settings → Custom Domains** first, then set **A @ → 216.24.57.1**, edit the existing **CNAME www** to the service's `onrender.com` subdomain, delete the two parked A records and any AAAA records, and remove any forwarding rule. Leave MX (`smtp.google.com`) and TXT alone so OceanGMAI@oceangm.shop keeps working. Run `npm run domain` to see the current state, and `RENDER.md` for the full runbook. Set `OCEAN_ADMIN_KEY` (16+ characters) and `GEMINI_API_KEY` before the first boot; the admin key is what you paste into the published console.
+For Render, add `oceangm.shop` in **Settings → Custom Domains** first, then set **A @ → 216.24.57.1**, edit the existing **CNAME www** to the service's `onrender.com` subdomain, delete the two parked A records and any AAAA records, and remove any forwarding rule. Leave MX (`smtp.google.com`) and TXT alone so OceanGMAI@oceangm.shop keeps working. Run `npm run domain` to see the current state, and `RENDER.md` for the full runbook. Set `OCEAN_ADMIN_KEY` (16+ characters) and your brain key (`OCEAN_BRAIN_KEY`, or `GEMINI_API_KEY`) before the first boot; the admin key is what you paste into the published console.
 
 ## Install it as an official app
 

@@ -19,7 +19,7 @@ from any GitHub, GitLab or Bitbucket repo:
 ```bash
 git init
 git add .
-git commit -m "Ocean AI 1.3"
+git commit -m "Ocean AI 1.4"
 git branch -M main
 git remote add origin https://github.com/<you>/ocean-ai.git
 git push -u origin main
@@ -39,7 +39,8 @@ and uploads never enter the repo.
      same key you have today.
    - `GEMINI_API_KEY`: a key from
      [AI Studio](https://aistudio.google.com/apikey). This is the model, the
-     images, the voice and the embeddings.
+     images, the voice and the embeddings. `OCEAN_BRAIN_KEY` is accepted as the
+     same value under a clearer name.
 4. **Apply**. First build takes about three minutes (Alpine + ffmpeg).
 
 No Blueprint? **New → Web Service → Docker**, same repo, Dockerfile path
@@ -54,6 +55,11 @@ disk by hand under **Advanced** and **Disk**.
 | `OCEAN_ADMIN_KEY` | your `fr_live_...` owner key | Console login survives deploys |
 | `GEMINI_API_KEY` | AI Studio key | Model, images, speech, embeddings |
 | `PUBLIC_BASE_URL` | `https://oceangm.shop` | Correct URLs in docs and code samples |
+
+Optional brain overrides: `OCEAN_BRAIN_KEY` instead of `GEMINI_API_KEY`,
+`OCEAN_BRAIN_BASE_URL` for any OpenAI-compatible endpoint, and
+`OCEAN_BRAIN_MODEL` for its model id. With a base URL set, the brain provider
+serves `ocean`, `ocean-pro` and `ocean-fast` first.
 
 Optional: `OCEAN_LOG_PROMPTS=off`, `OCEAN_IMAGE_FALLBACK=on`,
 `OCEAN_POLLINATIONS_TOKEN` for unlimited fallback images.
@@ -163,7 +169,45 @@ Pick **Starter** for a personal instance, **Standard** if you use 8K media
 regularly. On Free, every deploy or restart wipes the key store, the uploads and
 the sessions, because the filesystem is ephemeral.
 
-## 6. Operating it
+## 6. Push an update
+
+Render builds from the Git repo, not from a zip upload. To ship a change:
+
+```bash
+cd ocean-ai
+git add -A
+git commit -m "what changed"
+git push origin main
+```
+
+`autoDeploy: true` in `render.yaml` means Render notices the push, rebuilds the
+image and restarts the service. On the dashboard the deploy appears under
+**Events**. No button is needed.
+
+If auto-deploy is off, or you want to redeploy the same commit:
+**Manual Deploy → Deploy latest commit**. That is also the right move after
+changing an environment variable: edit the var, **Save**, then deploy.
+
+There is no zip upload path. If you only have a zip, extract it into the repo,
+commit and push. A static site could take a drag-and-drop, but this is a Docker
+service.
+
+Check the new build:
+
+```bash
+curl https://oceangm.shop/healthz
+# {"ok":true,"name":"OCEAN AI","version":"1.4.0",...}
+```
+
+Then open the console, **Settings → Brain → Test brain**, and send one chat
+message. If the version is the old one, the deploy has not finished; watch the
+Events tab.
+
+Two things do not survive a rebuild unless the disk is attached: `data/keys.json`
+(member keys and access links) and `data/files`. The admin key comes back from
+`OCEAN_ADMIN_KEY`, so you are never locked out.
+
+## 7. Operating it
 
 - **Deploys**: every push to `main` rebuilds and restarts. Without a disk that
   resets data; with the disk, data stays.

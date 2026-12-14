@@ -31,8 +31,15 @@ services:
       - key: OCEAN_ADMIN_KEY
         sync: false
       # Google AI Studio key: https://aistudio.google.com/apikey
+      # OCEAN_BRAIN_KEY is an accepted alias for this value.
       - key: GEMINI_API_KEY
         sync: false
+      # Optional: point the brain at any OpenAI-compatible endpoint instead.
+      # Leave both blank to use Google Gemini above.
+      - key: OCEAN_BRAIN_BASE_URL
+        value: ""
+      - key: OCEAN_BRAIN_MODEL
+        value: ""
     disk:
       name: ocean-data
       mountPath: /var/data

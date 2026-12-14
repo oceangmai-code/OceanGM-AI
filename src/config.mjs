@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.3.0";
+export const VERSION = "1.4.0";
 
 export const ALIASES = {
   ocean: {
@@ -165,11 +165,22 @@ const DEFAULT_CONFIG = {
   concurrency: 8,
   requestTimeoutMs: 180000,
   pricing: {},
+  // The model the "brain" provider should serve when it is configured. Null
+  // means the alias falls back to its usual targets.
+  brainModel: null,
   providers: {
     relay: {
       enabled: true,
       baseUrl: "http://127.0.0.1:18797",
       apiKeyEnv: "SUPERBOT_RELAY_KEY",
+      apiKeyEnc: null,
+    },
+    // A single OpenAI-compatible brain, set with OCEAN_BRAIN_KEY and an
+    // optional OCEAN_BRAIN_BASE_URL. Blank base URL means "use Gemini native".
+    brain: {
+      enabled: false,
+      baseUrl: "",
+      apiKeyEnv: "OCEAN_BRAIN_KEY",
       apiKeyEnc: null,
     },
     gemini: {
@@ -275,7 +286,7 @@ export function loadConfig() {
     if (error.code !== "ENOENT") log("warn", "config.json is unreadable; using defaults", { error: error.message });
   }
 
-  let config = deepMerge(DEFAULT_CONFIG, stored || {});
+  let config = deepMerge(structuredClone(DEFAULT_CONFIG), stored || {});
   if (!config || typeof config !== "object") config = structuredClone(DEFAULT_CONFIG);
 
   config.providers = config.providers || {};
@@ -285,6 +296,11 @@ export function loadConfig() {
 
   if (process.env.SUPERBOT_RELAY_URL) config.providers.relay.baseUrl = process.env.SUPERBOT_RELAY_URL;
   if (process.env.OPENAI_BASE_URL) config.providers.openai.baseUrl = process.env.OPENAI_BASE_URL;
+  if (process.env.OCEAN_BRAIN_BASE_URL) {
+    config.providers.brain.baseUrl = process.env.OCEAN_BRAIN_BASE_URL;
+    config.providers.brain.enabled = true;
+  }
+  if (process.env.OCEAN_BRAIN_MODEL) config.brainModel = process.env.OCEAN_BRAIN_MODEL.trim() || null;
   if (process.env.OCEAN_DEFAULT_MODEL) config.defaultModel = process.env.OCEAN_DEFAULT_MODEL;
   if (process.env.OCEAN_FALLBACK_MODELS) {
     config.fallbacks = process.env.OCEAN_FALLBACK_MODELS.split(",").map((s) => s.trim()).filter(Boolean);
@@ -311,6 +327,9 @@ export function loadConfig() {
     if (provider.apiKeyEnv && process.env[provider.apiKeyEnv]) key = process.env[provider.apiKeyEnv];
     if (!key && provider.apiKeyEnc) key = decryptSecret(provider.apiKeyEnc);
     if (!key && id === "relay") key = detectRelayKey();
+    // OCEAN_BRAIN_KEY doubles as the Gemini key when no custom brain base URL
+    // is set, so one variable is enough to give the deployment a brain.
+    if (!key && id === "gemini" && process.env.OCEAN_BRAIN_KEY) key = process.env.OCEAN_BRAIN_KEY.trim();
     config._secrets[id] = key;
   }
   if (process.env.OCEAN_DEFAULT_MODEL) config.defaultModel = process.env.OCEAN_DEFAULT_MODEL;
@@ -342,6 +361,27 @@ export function providerConfigured(config, providerId) {
   return Boolean(config._secrets?.[providerId]);
 }
 
+// A brain is ready when it has both a key and a base URL. With only a key we
+// use the native Gemini provider instead.
+export function brainReady(config) {
+  const provider = config.providers?.brain;
+  return Boolean(provider?.baseUrl && providerConfigured(config, "brain"));
+}
+
+export function publicBrain(config) {
+  const custom = brainReady(config);
+  const gemini = providerConfigured(config, "gemini");
+  const provider = custom ? "brain" : gemini ? "gemini" : null;
+  return {
+    configured: Boolean(provider),
+    provider,
+    label: custom ? "Custom brain" : provider === "gemini" ? "Google Gemini" : null,
+    baseUrl: custom ? config.providers.brain.baseUrl : provider === "gemini" ? config.providers.gemini.baseUrl : null,
+    model: config.brainModel || null,
+    defaultModel: config.defaultModel,
+  };
+}
+
 export function publicProviders(config) {
   const out = {};
   for (const [id, provider] of Object.entries(config.providers)) {
@@ -360,6 +400,7 @@ export function publicProviders(config) {
 export function providerLabel(id) {
   return {
     relay: "Superbot relay",
+    brain: "Ocean Brain",
     gemini: "Google Gemini",
     openai: "OpenAI",
     openrouter: "OpenRouter",
@@ -391,6 +432,7 @@ export function publicConfig(config) {
       fallbackToken: config.media?.fallbackToken ? "configured" : null,
     },
     providers: publicProviders(config),
+    brain: publicBrain(config),
     pricing: { ...PRICING, ...(config.pricing || {}) },
   };
 }
@@ -408,7 +450,16 @@ export function pricingFor(config, model) {
 export function resolveAlias(config, requested) {
   const id = String(requested || config.defaultModel || "ocean");
   const alias = ALIASES[id] || LEGACY_ALIASES[id];
-  if (alias) return { requested: id, alias, targets: alias.targets.slice() };
+  if (alias) {
+    const targets = alias.targets.slice();
+    // A configured brain leads for the general-purpose aliases. The explicit
+    // Gemini tier names (ocean-hydrogen, ocean-neon) keep their own targets.
+    const generic = ["ocean", "ocean-pro", "ocean-fast", "ocean-flash"];
+    if (config.brainModel && generic.includes(id) && !targets.includes(config.brainModel)) {
+      targets.unshift(config.brainModel);
+    }
+    return { requested: id, alias, targets };
+  }
   return { requested: id, alias: null, targets: [id] };
 }
 
@@ -418,17 +469,20 @@ export function providerOrder(config, model) {
   const push = (id) => {
     if (!order.includes(id) && config.providers[id] && config.providers[id].enabled !== false) order.push(id);
   };
+  const brain = brainReady(config) && model === config.brainModel;
   const directGemini = providerConfigured(config, "gemini") && /^gemini[-.]/i.test(model);
   if (relayFirst) {
     push("relay");
+    if (brain) push("brain");
     if (directGemini) push("gemini");
   } else {
+    if (brain) push("brain");
     if (directGemini) push("gemini");
     push("relay");
     if (providerConfigured(config, "gemini")) push("gemini");
   }
   if (/^(gpt|o\d)/i.test(model) && providerConfigured(config, "openai")) push("openai");
   if (model.includes("/") && providerConfigured(config, "openrouter")) push("openrouter");
-  if (providerConfigured(config, "groq")) push("groq");
+  if (/^(llama|mixtral|gemma|qwen)/i.test(model) && providerConfigured(config, "groq")) push("groq");
   return order;
 }
