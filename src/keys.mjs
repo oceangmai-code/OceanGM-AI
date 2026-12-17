@@ -4,6 +4,7 @@ import path from "node:path";
 import { JsonStore } from "./store.mjs";
 import { defaultRpm, normalizeRole, roleLabel } from "./roles.mjs";
 import { log, randomToken, sha256 } from "./util.mjs";
+import { normalizePlan, planLimits } from "./plans.mjs";
 
 const DEFAULT_LIMITS = {
   rpm: 60,
@@ -66,23 +67,26 @@ export class KeyStore {
     }
   }
 
-  create({ name = "Untitled key", role = "member", limits = {}, plaintext: requestedPlaintext = null } = {}) {
+  create({ name = "Untitled key", role = "member", limits = {}, plan = null, plaintext: requestedPlaintext = null } = {}) {
     const plaintext = requestedPlaintext || "ocn_live_" + randomToken(24);
+    const cleanPlan = normalizePlan(plan);
+    const effectiveLimits = cleanPlan ? { ...(planLimits(cleanPlan) || {}), ...(limits || {}) } : (limits || {});
     const record = {
       id: "key_" + crypto.randomBytes(4).toString("hex"),
       name: String(name || "Untitled key").slice(0, 60),
       prefix: plaintext.slice(0, 15) + "...",
       hash: sha256(plaintext),
       role: normalizeRole(role),
+      plan: cleanPlan,
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
       expiresAt: null,
       revokedAt: null,
       limits: {
-        rpm: clampInt(limits.rpm, 1, 6000, defaultRpm(role)),
-        dailyRequests: clampIntOrNull(limits.dailyRequests, 0, 1000000),
-        dailyTokens: clampIntOrNull(limits.dailyTokens, 0, 1000000000),
-        allowedModels: normalizeModels(limits.allowedModels),
+        rpm: clampInt(effectiveLimits.rpm, 1, 6000, defaultRpm(role)),
+        dailyRequests: clampIntOrNull(effectiveLimits.dailyRequests, 0, 1000000),
+        dailyTokens: clampIntOrNull(effectiveLimits.dailyTokens, 0, 1000000000),
+        allowedModels: normalizeModels(effectiveLimits.allowedModels),
       },
     };
     this.store.data.keys.push(record);
@@ -128,6 +132,11 @@ export class KeyStore {
     if (patch.name != null) record.name = String(patch.name).slice(0, 60);
     if (patch.role != null) record.role = normalizeRole(patch.role);
     if (patch.expiresAt !== undefined) record.expiresAt = patch.expiresAt || null;
+    if (patch.plan !== undefined) {
+      record.plan = normalizePlan(patch.plan);
+      const preset = planLimits(record.plan);
+      if (preset && !(patch.limits && typeof patch.limits === "object")) record.limits = { ...record.limits, ...preset };
+    }
     if (patch.limits && typeof patch.limits === "object") {
       if (patch.limits.rpm != null) record.limits.rpm = clampInt(patch.limits.rpm, 1, 6000, record.limits.rpm);
       if (patch.limits.dailyRequests !== undefined) record.limits.dailyRequests = clampIntOrNull(patch.limits.dailyRequests, 0, 1000000);
@@ -160,6 +169,7 @@ export function publicKey(record) {
     prefix: record.prefix,
     role: record.role,
     roleLabel: roleLabel(record.role),
+    plan: record.plan || null,
     createdAt: record.createdAt,
     lastUsedAt: record.lastUsedAt,
     expiresAt: record.expiresAt,

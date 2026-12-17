@@ -28,3 +28,19 @@ export function withPersona(messages) {
   if (hasSystem) return messages;
   return [{ role: "system", content: OCEAN_PERSONA }, ...messages];
 }
+
+/**
+ * Append Ocean's learned reward policy (lessons from feedback plus the
+ * highest-reward examples) to the system message. It is added to whatever
+ * system message is already there, so callers with their own system prompt
+ * still get the learned behaviour.
+ */
+export function withRewardPolicy(messages, policyText) {
+  if (!policyText || !Array.isArray(messages) || messages.length === 0) return messages;
+  return messages.map((message, index) => {
+    if (index === messages.findIndex((item) => item && (item.role === "system" || item.role === "developer"))) {
+      return { ...message, content: String(message.content || "") + "\n\n" + policyText };
+    }
+    return message;
+  });
+}

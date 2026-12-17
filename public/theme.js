@@ -1,17 +1,23 @@
 /*
- * Ocean's theme engine, shared by every page.
- * Runs before the stylesheets paint so there is no flash of the wrong theme.
- * Modes: "auto" (follow the system), "light", "dark".
+ * Ocean's theme and platform engine, shared by every page.
+ * Runs before the stylesheets paint so there is no flash of the wrong theme
+ * or the wrong platform layout.
+ *
+ * Theme modes: "auto" (follow the system), "light", "dark".
+ * Platforms: "ios", "android" or "web". The first-run window lets the person
+ * choose; until then the device is detected so the right CSS applies at once.
  */
 (() => {
   "use strict";
 
   const KEY = "ocean.theme";
+  const PLATFORM_KEY = "ocean.platform";
   const root = document.documentElement;
   const media = typeof window.matchMedia === "function"
     ? window.matchMedia("(prefers-color-scheme: dark)")
     : null;
   let mode = "auto";
+  let installEvent = null;
 
   function read() {
     try {
@@ -35,6 +41,87 @@
     if (value === "light" || value === "dark") return value;
     return media?.matches ? "dark" : "light";
   }
+
+  /* ---------------- platform ---------------- */
+
+  function detectPlatform() {
+    const ua = navigator.userAgent || "";
+    const touchMac = /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+    if (/iPhone|iPad|iPod/.test(ua) || touchMac) return "ios";
+    if (/Android/i.test(ua)) return "android";
+    return "web";
+  }
+
+  function readPlatform() {
+    try {
+      const stored = localStorage.getItem(PLATFORM_KEY);
+      return stored === "ios" || stored === "android" || stored === "web" ? stored : "";
+    } catch {
+      return "";
+    }
+  }
+
+  const detected = detectPlatform();
+  let platform = readPlatform() || detected;
+
+  function paintPlatform() {
+    root.dataset.platform = platform;
+    root.dataset.platformChosen = readPlatform() ? "1" : "0";
+    root.dataset.touch = platform === "web" ? "0" : "1";
+    const standalone = window.matchMedia?.("(display-mode: standalone)")?.matches || navigator.standalone === true;
+    root.dataset.standalone = standalone ? "1" : "0";
+    const coarse = window.matchMedia?.("(pointer: coarse)")?.matches;
+    root.dataset.pointer = coarse ? "coarse" : "fine";
+    if (navigator.connection?.saveData) root.dataset.saveData = "1";
+  }
+
+  function setPlatform(next) {
+    const clean = next === "ios" || next === "android" || next === "web" ? next : detected;
+    platform = clean;
+    try {
+      localStorage.setItem(PLATFORM_KEY, clean);
+    } catch {
+      /* storage disabled: still apply for this page */
+    }
+    paintPlatform();
+    document.dispatchEvent(new CustomEvent("ocean:platformchange", { detail: { platform: clean } }));
+    return clean;
+  }
+
+  function clearPlatform() {
+    try {
+      localStorage.removeItem(PLATFORM_KEY);
+    } catch {}
+    platform = detected;
+    paintPlatform();
+  }
+
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    installEvent = event;
+    root.dataset.installable = "1";
+    document.dispatchEvent(new CustomEvent("ocean:installable"));
+  });
+  window.addEventListener("appinstalled", () => {
+    installEvent = null;
+    root.dataset.standalone = "1";
+    delete root.dataset.installable;
+  });
+
+  async function promptInstall() {
+    if (!installEvent) return false;
+    try {
+      installEvent.prompt();
+      await installEvent.userChoice;
+    } catch {
+      return false;
+    }
+    installEvent = null;
+    delete root.dataset.installable;
+    return true;
+  }
+
+  /* ---------------- theme ---------------- */
 
   function paint() {
     const current = effective();
@@ -73,8 +160,12 @@
     set(mode === "auto" ? "light" : mode === "light" ? "dark" : "auto");
   }
 
-  const queryTheme = new URLSearchParams(location.search).get("theme");
+  const query = new URLSearchParams(location.search);
+  const queryTheme = query.get("theme");
   mode = queryTheme === "light" || queryTheme === "dark" ? queryTheme : read();
+  const queryPlatform = query.get("platform");
+  if (queryPlatform === "ios" || queryPlatform === "android" || queryPlatform === "web") setPlatform(queryPlatform);
+  paintPlatform();
   paint();
 
   if (media?.addEventListener) media.addEventListener("change", () => {
@@ -86,6 +177,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     paint();
+    paintPlatform();
     document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
       button.addEventListener("click", (event) => {
         if (event.shiftKey) cycle();
@@ -104,5 +196,15 @@
     set,
     toggle,
     cycle,
+  };
+
+  window.OceanPlatform = {
+    get: () => platform,
+    detected: () => detected,
+    chosen: () => Boolean(readPlatform()),
+    set: setPlatform,
+    clear: clearPlatform,
+    installable: () => Boolean(installEvent),
+    promptInstall,
   };
 })();

@@ -23,6 +23,8 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
       { name: "Web" },
       { name: "Agent" },
       { name: "Account" },
+      { name: "Rewards" },
+      { name: "Billing" },
       { name: "Admin" },
     ],
     paths: {
@@ -722,6 +724,132 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
             { name: "kind", in: "query", schema: { type: "string", enum: ["image", "video", "audio", "pdf", "text", "office"] } },
           ],
           responses: { 200: { description: "Everything this key generated, newest first." } },
+        },
+      },
+      "/v1/feedback": {
+        post: {
+          tags: ["Rewards"],
+          summary: "Rate a reply: up, down, or 2-5 stars",
+          operationId: "feedback",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    request_id: { type: "string", description: "The x-request-id (or ocean.request_id) of the reply being rated." },
+                    rating: { oneOf: [{ type: "string", enum: ["up", "down"] }, { type: "number" }] },
+                    tags: { type: "array", items: { type: "string" } },
+                    note: { type: "string" },
+                    correction: { type: "string", description: "What the answer should have been. A negative rating with a correction becomes a lesson." },
+                    prompt: { type: "string" },
+                    reply: { type: "string" },
+                    model: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: "The stored reward and the updated statistics." } },
+        },
+      },
+      "/v1/rewards": {
+        get: {
+          tags: ["Rewards"],
+          summary: "Reward statistics, learned policy, lessons and recent scores",
+          operationId: "rewards",
+          responses: { 200: { description: "Statistics and the compiled reward policy." } },
+        },
+      },
+      "/v1/rewards/train": {
+        post: {
+          tags: ["Rewards"],
+          summary: "Compile the reward policy from the log (admin)",
+          operationId: "rewardTrain",
+          responses: { 200: { description: "Training summary." }, 403: { $ref: "#/components/responses/Forbidden" } },
+        },
+      },
+      "/v1/teach": {
+        post: {
+          tags: ["Rewards"],
+          summary: "Teach Ocean a lesson",
+          operationId: "teach",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["instruction"],
+                  properties: {
+                    instruction: { type: "string", maxLength: 400 },
+                    kind: { type: "string", enum: ["preference", "correction", "style", "fact", "avoid"] },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: "The lesson, now part of the system prompt." } },
+        },
+      },
+      "/v1/teaching": {
+        get: {
+          tags: ["Rewards"],
+          summary: "List lessons and the current learned policy",
+          operationId: "listTeaching",
+          responses: { 200: { description: "Lessons and the prompt text." } },
+        },
+      },
+      "/v1/teaching/{id}": {
+        delete: {
+          tags: ["Rewards"],
+          summary: "Remove a lesson",
+          operationId: "deleteTeaching",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Deleted." }, 404: { description: "No such lesson." } },
+        },
+      },
+      "/v1/plans": {
+        get: {
+          tags: ["Billing"],
+          summary: "Subscription plans and limits (public)",
+          operationId: "plans",
+          security: [],
+          responses: { 200: { description: "Free, Plus and Pro plans with prices, limits and features." } },
+        },
+      },
+      "/v1/waitlist": {
+        post: {
+          tags: ["Billing"],
+          summary: "Join the launch waitlist (public)",
+          operationId: "waitlist",
+          security: [],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["email"],
+                  properties: { email: { type: "string", format: "email" }, plan: { type: "string", enum: ["free", "plus", "pro"] } },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: "Added to the waitlist." } },
+        },
+      },
+      "/v1/checkout": {
+        post: {
+          tags: ["Billing"],
+          summary: "Start a subscription checkout for Plus or Pro",
+          operationId: "checkout",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", required: ["plan"], properties: { plan: { type: "string", enum: ["plus", "pro"] }, email: { type: "string" } } } } },
+          },
+          responses: { 200: { description: "A checkout URL when billing is configured, otherwise configured: false." } },
         },
       },
     },

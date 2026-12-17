@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F5F9">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050608">
+  <meta name="description" content="Ocean AI plans: Free, Plus and Pro. Chat, voice, images, video, music and documents behind one key. Launching soon with monthly subscriptions.">
+  <meta name="author" content="a.p (Ash)">
+  <link rel="canonical" href="https://oceangm.shop/pricing">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Ocean AI">
+  <meta property="og:url" content="https://oceangm.shop/pricing">
+  <meta property="og:title" content="Ocean AI · Plans and pricing">
+  <meta property="og:description" content="Free, Plus and Pro. Built and owned by a.p (Ash).">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Ocean">
+  <meta name="format-detection" content="telephone=no">
+  <title>Plans and pricing · OCEAN AI</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script src="/theme.js?v=20261217b"></script>
+  <link rel="stylesheet" href="/styles.css?v=20261217b">
+  <link rel="stylesheet" href="/ocean.css?v=20261217b">
+</head>
+<body>
+  <main class="pricing-page">
+    <header class="pricing-head">
+      <a class="brand-lockup" href="/" aria-label="Ocean AI console">
+        <span class="brand-mark">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+        </span>
+        <span class="brand-word">OCEAN <em>AI</em></span>
+      </a>
+      <a href="/">Open the console →</a>
+    </header>
+
+    <h1 class="pricing-title">Plans that grow with you.</h1>
+    <p class="pricing-lede">Ocean is one endpoint for chat, voice, images, video, music and documents. Start on the fast lane for free, then move up when you want every model and the heavy media. Launching soon as a monthly subscription.</p>
+
+    <section class="pricing-grid" id="plans" aria-label="Plans">
+      <article class="price-card" data-plan="free">
+        <div class="price-name">Free</div>
+        <div class="price-amount">$0 <small>/ month</small></div>
+        <p class="price-tagline">Try Ocean on the fast lane.</p>
+        <ul class="price-features">
+          <li>Gemini 4 Hydrogen and Flash</li>
+          <li>Chat with files and vision</li>
+          <li>One personal API key</li>
+          <li>Community support</li>
+        </ul>
+        <div class="price-limits">20 req/min · 50 req/day · 100K tokens/day</div>
+        <button class="btn primary" type="button" data-choose="free">Start free</button>
+      </article>
+
+      <article class="price-card featured" data-plan="plus">
+        <div class="price-name">Plus <span class="badge neutral">Most popular</span></div>
+        <div class="price-amount">$9 <small>/ month</small></div>
+        <p class="price-tagline">Everyday Ocean, every model you need.</p>
+        <ul class="price-features">
+          <li>Every Ocean chat model</li>
+          <li>Images, voice, music and files</li>
+          <li>Talk, Muse and Studio</li>
+          <li>Priority routing</li>
+        </ul>
+        <div class="price-limits">120 req/min · 500 req/day · 2M tokens/day</div>
+        <button class="btn primary" type="button" data-choose="plus">Get Plus at launch</button>
+      </article>
+
+      <article class="price-card" data-plan="pro">
+        <div class="price-name">Pro</div>
+        <div class="price-amount">$29 <small>/ month</small></div>
+        <p class="price-tagline">Maximum reasoning for serious work.</p>
+        <ul class="price-features">
+          <li>Everything in Plus</li>
+          <li>Ocean Ultra and Deep reasoning</li>
+          <li>8K images and video jobs</li>
+          <li>Live web and the code agent</li>
+          <li>Early features first</li>
+        </ul>
+        <div class="price-limits">240 req/min · 2,500 req/day · 10M tokens/day</div>
+        <button class="btn primary" type="button" data-choose="pro">Get Pro at launch</button>
+      </article>
+    </section>
+
+    <section class="pricing-waitlist" id="waitlist">
+      <h2>Be first when subscriptions open</h2>
+      <p id="waitlist-copy">Leave your email and pick a plan. No payment is taken today. You will get one message when billing opens.</p>
+      <form class="waitlist-row" id="waitlist-form" novalidate>
+        <input id="waitlist-email" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" aria-label="Email address" required>
+        <select id="waitlist-plan" aria-label="Plan">
+          <option value="plus" selected>Plus</option>
+          <option value="pro">Pro</option>
+          <option value="free">Free</option>
+        </select>
+        <button class="btn primary" type="submit" id="waitlist-submit">Join the waitlist</button>
+      </form>
+      <p class="tiny muted" id="waitlist-status" role="status" style="margin-top:10px"></p>
+    </section>
+
+    <p class="pricing-fine">Prices are shown in US dollars and are launch pricing; they are confirmed at checkout when billing opens. The Free plan is limited by requests per minute and per day. Plans apply to an Ocean API key, not to an account: you can hold several keys on different plans. Owned by <strong>a.p (Ash)</strong> · <a href="https://oceangm.shop">oceangm.shop</a> · <a href="mailto:OceanGMAI@oceangm.shop">OceanGMAI@oceangm.shop</a>.</p>
+  </main>
+  <div class="toast" id="toast" role="status"></div>
+  <script type="module" src="/pricing.js?v=20261217b"></script>
+</body>
+</html>

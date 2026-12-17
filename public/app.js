@@ -20,9 +20,9 @@ const ACCESS_LEVELS = [
 // Console views each access level may open. The server enforces the same
 // split on its routes; this only decides what the console draws.
 const VIEWS_BY_LEVEL = {
-  admin: ["overview", "playground", "create", "data", "docs", "keys", "settings"],
-  member: ["overview", "playground", "create", "docs"],
-  tester: ["overview", "playground", "create", "data", "docs"],
+  admin: ["overview", "playground", "create", "train", "data", "docs", "keys", "settings"],
+  member: ["overview", "playground", "create", "train", "docs"],
+  tester: ["overview", "playground", "create", "train", "data", "docs"],
 };
 
 const state = {
@@ -57,12 +57,15 @@ const state = {
   contractRunning: false,
   toastTimer: null,
   abort: null,
+  currentRequestId: null,
+  gatePlatform: null,
 };
 
 const TITLES = {
   overview: ["Overview", "Everything at a glance."],
   playground: ["Playground", "Talk to your endpoint. Watch the wire."],
   create: ["Create", "Images, video, voice, music and real files."],
+  train: ["Train", "Reward what works and teach what does not."],
   data: ["Data", "Contract checks and the request trail."],
   keys: ["Access", "Three levels: admin, member and data tester."],
   docs: ["Docs", "Everything you need to wire it up."],
@@ -82,6 +85,7 @@ document.addEventListener("DOMContentLoaded", boot);
 
 function boot() {
   wireGlobal();
+  wirePlatformGate();
   const params = new URLSearchParams(location.search);
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   const linkToken = params.get("session") || params.get("access") || hash.get("session");
@@ -144,12 +148,25 @@ function wireGlobal() {
       openCommandPalette();
       return;
     }
-    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      const target = event.target;
-      const typing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-      if (!typing && $("#cmdk")?.hidden) {
+    const target = event.target;
+    const typing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !typing && $("#cmdk")?.hidden) {
+      event.preventDefault();
+      openCommandPalette();
+      return;
+    }
+    // Browser shortcuts: ? opens the shortcut sheet, Alt+1..7 jump between views.
+    if (event.key === "?" && !typing && !event.metaKey && !event.ctrlKey && $("#cmdk")?.hidden && $("#platform-gate")?.hidden) {
+      event.preventDefault();
+      showShortcuts();
+      return;
+    }
+    if (event.altKey && !event.metaKey && !event.ctrlKey && /^[1-7]$/.test(event.key) && !$("#shell").hidden && $("#platform-gate")?.hidden) {
+      const order = (VIEWS_BY_LEVEL[state.viewAs] || VIEWS_BY_LEVEL.member);
+      const view = order[Number(event.key) - 1];
+      if (view) {
         event.preventDefault();
-        openCommandPalette();
+        setView(view);
       }
     }
   });
@@ -210,6 +227,8 @@ async function authenticate(key, silent) {
     await loadModels();
     const hashView = location.hash.replace(/^#\/?/, "");
     setView(TITLES[hashView] ? hashView : "overview", { skipHash: false });
+    if (!window.OceanPlatform?.chosen?.()) openPlatformGate();
+    prefetchRoutes();
   } catch (error) {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(LEGACY_STORAGE_KEY);
@@ -308,6 +327,7 @@ function setView(view, { skipHash = false } = {}) {
   if (view === "overview") renderOverview();
   if (view === "playground") renderPlayground();
   if (view === "create") renderCreate();
+  if (view === "train") renderTrainView();
   if (view === "data") renderDataView();
   if (view === "keys") renderKeysView();
   if (view === "docs") renderDocs();
@@ -804,6 +824,11 @@ async function renderPlayground() {
   if (messagesEl && !messagesEl.dataset.copyWired) {
     messagesEl.dataset.copyWired = "1";
     messagesEl.addEventListener("click", (event) => {
+      const feedbackButton = event.target.closest("[data-feedback]");
+      if (feedbackButton) {
+        sendFeedback(Number(feedbackButton.dataset.index), feedbackButton.dataset.feedback);
+        return;
+      }
       const button = event.target.closest("[data-copy-index]");
       if (!button) return;
       const message = state.chat[Number(button.dataset.copyIndex)];
@@ -1081,13 +1106,10 @@ function renderMessages() {
     return;
   }
   wrap.innerHTML = state.chat.map((message, index) => {
-    if (message.role === "tool") {
-      const copyButton = !mine && !message.streaming && message.content
-      ? '<button class="msg-copy" type="button" data-copy-index="' + index + '" aria-label="Copy reply">Copy</button>'
-      : '';
-    return `<div class="msg msg-tool"><div class="msg-bubble">tool · ${escapeHtml(message.name || "result")}\n${escapeHtml(truncate(message.content, 500))}</div></div>`;
-    }
     const mine = message.role === "user";
+    if (message.role === "tool") {
+      return `<div class="msg msg-tool"><div class="msg-bubble">tool · ${escapeHtml(message.name || "result")}\n${escapeHtml(truncate(message.content, 500))}</div></div>`;
+    }
     const content = message.streaming && !message.content
       ? '<div class="msg-thinking"><span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span>' + (message.reasoningSteps?.length ? '<span class="thinking-label">' + escapeHtml(message.reasoningSteps[message.reasoningSteps.length - 1].name) + '…</span>' : '') + '</div>'
       : markdown(message.content || "");
@@ -1113,11 +1135,23 @@ function renderMessages() {
     const tools = message.tool_calls?.length
       ? `<div class="msg-meta">${message.tool_calls.map((call) => "→ " + escapeHtml(call.function?.name || "tool") + "(" + escapeHtml(truncate(call.function?.arguments || "", 80)) + ")").join("<br>")}</div>`
       : "";
+    const feedback = !mine && !message.streaming && message.content && !message.error
+      ? `<div class="msg-feedback" role="group" aria-label="Reward this reply">
+          <button type="button" class="feedback-btn ${message.feedback === "up" ? "active" : ""}" data-feedback="up" data-index="${index}" aria-label="Good reply" aria-pressed="${message.feedback === "up"}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4v-9z"/><path d="M7 11l4-8a2 2 0 0 1 2 2v5h5.2a2 2 0 0 1 2 2.4l-1.4 6.6a2 2 0 0 1-2 2H7"/></svg>
+          </button>
+          <button type="button" class="feedback-btn ${message.feedback === "down" ? "active" : ""}" data-feedback="down" data-index="${index}" aria-label="Bad reply" aria-pressed="${message.feedback === "down"}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 13V4h3v9z"/><path d="M17 13l-4 8a2 2 0 0 1-2-2v-5H5.8a2 2 0 0 1-2-2.4l1.4-6.6a2 2 0 0 1 2-2H17"/></svg>
+          </button>
+          <span class="tiny muted">${message.feedback === "up" ? "Rewarded · Ocean will lean into that" : message.feedback === "down" ? "Noted · Ocean will learn from it" : "Rate this reply to train Ocean"}</span>
+        </div>`
+      : "";
     return `<div class="msg ${mine ? "msg-user" : "msg-assistant"}" data-index="${index}">
       <div class="msg-bubble">${attachments}${content}</div>
       ${reasoning}
       ${tools}
       ${copyButton}
+      ${feedback}
       ${meta.length ? `<div class="msg-meta">${meta.join(" · ")}</div>` : ""}
     </div>`;
   }).join("");
@@ -1174,7 +1208,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
   if (!state.chat.length || state.chat[state.chat.length - 1]?.role !== "tool") {
     state.chat.push({ role: "user", content: text, attachments });
   }
-  const assistant = { role: "assistant", content: "", streaming: true, tool_calls: [] };
+  const assistant = { role: "assistant", content: "", streaming: true, tool_calls: [], prompt: lastUserPromptText() };
   state.chat.push(assistant);
   renderMessages();
 
@@ -1240,6 +1274,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
   const toolCalls = new Map();
 
   try {
+    state.currentRequestId = null;
     await streamChat(body, (event) => {
       if (event.type === "text") {
         assistant.content += event.text;
@@ -1274,6 +1309,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
     });
 
     assistant.streaming = false;
+    assistant.requestId = state.currentRequestId;
     assistant.tool_calls = Array.from(toolCalls.values()).filter((call) => call.function.name);
     assistant.usage = usage;
     assistant.latency = Date.now() - started;
@@ -1350,6 +1386,7 @@ async function streamChat(body, onEvent) {
     const payload = await response.json().catch(() => ({}));
     throw new ApiError(payload?.error?.message || "HTTP " + response.status, response.status, payload);
   }
+  state.currentRequestId = response.headers.get("x-request-id") || null;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -1752,7 +1789,7 @@ async function renderKeysView() {
           ${state.keys.map((key) => `<tr>
             <td class="cell-strong">${escapeHtml(key.name)}</td>
             <td class="key-prefix">${escapeHtml(key.prefix)}</td>
-            <td><span class="badge ${key.role === "admin" ? "admin" : key.role === "tester" ? "tester" : "neutral"}">${escapeHtml(roleLabel(key.role))}</span></td>
+            <td><span class="badge ${key.role === "admin" ? "admin" : key.role === "tester" ? "tester" : "neutral"}">${escapeHtml(roleLabel(key.role))}</span>${key.plan ? ` <span class="badge neutral">${escapeHtml(key.plan)}</span>` : ""}</td>
             <td class="limits">${limitText(key.limits)}</td>
             <td class="cell-mono">${key.lastUsedAt ? timeAgo(key.lastUsedAt) : "never"}</td>
             <td><span class="badge ${key.status === "active" ? "ok" : "err"}">${escapeHtml(key.status)}</span></td>
@@ -1797,11 +1834,13 @@ function openCreateKey() {
     <div class="form-grid">
       <div class="field full"><label for="key-name">Name</label><input id="key-name" placeholder="e.g. iPhone shortcut" maxlength="60"></div>
       <div class="field"><label for="key-role">Access level</label><select id="key-role"><option value="member">Member</option><option value="tester">Data tester</option><option value="admin">Admin</option></select></div>
+      <div class="field"><label for="key-plan">Plan</label><select id="key-plan"><option value="">Custom limits</option><option value="free">Free (fast lane, 20/min, 50 req/day)</option><option value="plus">Plus (every chat model, 120/min, 500 req/day)</option><option value="pro">Pro (everything, 240/min, 2500 req/day)</option></select></div>
       <div class="field"><label for="key-rpm">Requests per minute</label><input id="key-rpm" type="number" min="1" max="6000" value="60"></div>
       <div class="field"><label for="key-daily-req">Daily requests (blank = none)</label><input id="key-daily-req" type="number" min="0" placeholder="unlimited"></div>
       <div class="field"><label for="key-daily-tok">Daily tokens (blank = none)</label><input id="key-daily-tok" type="number" min="0" placeholder="unlimited"></div>
       <div class="field full"><label for="key-models">Allowed models (blank = all)</label><input id="key-models" placeholder="ocean, ocean-flash"></div>
     </div>
+    <p class="tiny muted" style="margin-top:12px">Picking a plan sets its rate, daily caps and model allowlist. Choose Custom limits to set them yourself.</p>
     <p class="tiny muted" style="margin-top:12px">The key is shown once. Store it in your password manager.</p>
     <div class="modal-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="key-create-submit">Create key</button></div>
   `);
@@ -1809,16 +1848,21 @@ function openCreateKey() {
     const button = $("#key-create-submit");
     button.disabled = true;
     try {
+      const plan = $("#key-plan").value;
       const payload = {
         name: $("#key-name").value.trim() || "Untitled key",
         role: $("#key-role").value,
-        limits: {
+      };
+      if (plan) {
+        payload.plan = plan;
+      } else {
+        payload.limits = {
           rpm: Number($("#key-rpm").value) || 60,
           dailyRequests: $("#key-daily-req").value === "" ? null : Number($("#key-daily-req").value),
           dailyTokens: $("#key-daily-tok").value === "" ? null : Number($("#key-daily-tok").value),
           allowedModels: $("#key-models").value.trim() ? $("#key-models").value.split(",").map((value) => value.trim()).filter(Boolean) : null,
-        },
-      };
+        };
+      }
       const result = await api("/admin/keys", { method: "POST", body: payload });
       showNewKey(result.key, result.record);
       renderKeysView();
@@ -2035,6 +2079,13 @@ function renderDocs() {
       ${endpointRow("GET", "/v1/me", "The current key, limits and today's usage.")}
       ${endpointRow("GET", "/v1/usage?days=14", "Daily usage for the current key.")}
       ${endpointRow("GET", "/v1/requests?limit=50", "Recent request metadata for the current key.")}
+      ${endpointRow("POST", "/v1/feedback", "Rate a reply with rating up or down (or 2-5 stars). A correction becomes a lesson.")}
+      ${endpointRow("GET", "/v1/rewards", "Reward statistics, learned policy, lessons and recent scores.")}
+      ${endpointRow("POST", "/v1/teach", "Teach Ocean a lesson that joins her system prompt on the next chat.")}
+      ${endpointRow("GET", "/v1/teaching", "Lessons and the current learned policy.")}
+      ${endpointRow("GET", "/v1/plans", "Subscription plans, limits and features. Public.")}
+      ${endpointRow("POST", "/v1/waitlist", "Join the launch waitlist with an email and a plan. Public.")}
+      ${endpointRow("POST", "/v1/checkout", "Start a Plus or Pro subscription checkout when billing is configured.")}
     </section>
 
     <section class="card mt-16">
@@ -2648,6 +2699,7 @@ function commandCatalog() {
     playground: "Chat and inspect requests",
     create: "Images, video, voice, music and files",
     data: "Contract checks and request log",
+    train: "Reward feedback, lessons and trained policy",
     docs: "API reference and examples",
     keys: "Admin, member and data tester keys",
     settings: "Brain, providers and limits",
@@ -2663,6 +2715,7 @@ function commandCatalog() {
     ["/talk", "Talk", "Voice conversation", "a[href='/talk']"],
     ["/muse", "Muse", "Phone agent", "a[href='/muse']"],
     ["/studio", "Studio", "Music, web and code", "a[href='/studio']"],
+    ["/pricing", "Plans & pricing", "Free, Plus and Pro", "#rail-nav a[href='/pricing']"],
     ["/install.html", "Install app", "Add Ocean to your device", "a[href='/install.html']"],
   ];
   for (const [href, label, hint, selector] of links) {
@@ -2674,6 +2727,20 @@ function commandCatalog() {
       run: () => { window.location.href = href; },
     });
   }
+  items.push({
+    group: "Actions",
+    label: "Choose your device",
+    hint: "Re-run the iPhone, Android or web optimisation",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 5h3"/></svg>',
+    run: () => openPlatformGate(),
+  });
+  items.push({
+    group: "Actions",
+    label: "Keyboard shortcuts",
+    hint: "?",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h1M10 10h1M13.5 10h1M17 10h1M8 14h8"/></svg>',
+    run: () => showShortcuts(),
+  });
   items.push({
     group: "Actions",
     label: "Copy API base URL",
@@ -2888,6 +2955,7 @@ function markdown(text) {
   });
   html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/)[^\s)]+)\)/g, '<img src="$2" alt="$1" loading="lazy" decoding="async">');
   html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
   html = html.split(/\n{2,}/).map((paragraph) => "<p>" + paragraph.replace(/\n/g, "<br>") + "</p>").join("");
   html = html.replace(/\u0000(\d+)\u0000/g, (_, index) => blocks[Number(index)]);
@@ -2932,6 +3000,322 @@ function timeAgo(iso) {
   if (seconds < 3600) return Math.round(seconds / 60) + "m ago";
   if (seconds < 86400) return Math.round(seconds / 3600) + "h ago";
   return Math.round(seconds / 86400) + "d ago";
+}
+
+
+// ---------------- first-run platform window ----------------
+
+const PLATFORM_META = {
+  ios: {
+    name: "iPhone",
+    optimizeTitle: "Optimising for iPhone",
+    lede: "Ocean now fit your iPhone. The layout, the touch targets and the voice controls are tuned for one hand and a small screen.",
+    checks: [
+      "Safe areas kept clear of the notch, status bar and home indicator",
+      "Inputs set to 16px so Safari never zooms when you type",
+      "Touch targets raised to 44px minimum",
+      "Home Screen app: standalone title bar, icon and dark splash",
+      "Voice and Talk one tap from the thumb zone",
+      "Heavy assets prefetched only when the phone is idle",
+    ],
+    next: `<h3>Add Ocean to your Home Screen</h3>
+      <ol class="platform-steps">
+        <li>Open this page in <strong>Safari</strong>.</li>
+        <li>Tap <strong>Share</strong> (the square with an arrow).</li>
+        <li>Scroll and tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+      </ol>
+      <p class="tiny muted">It opens full screen like a native app. Microphone and notifications work once allowed in the app.</p>`,
+  },
+  android: {
+    name: "Android",
+    optimizeTitle: "Optimising for Android",
+    lede: "Ocean now fit your Android phone: install prompt, share sheet and touch feedback that matches the system.",
+    checks: [
+      "One-tap install prompt captured from Chrome",
+      "Share text, links and photos straight into Ocean from any app",
+      "Touch targets raised to 44px with ripple feedback",
+      "Inputs set to 16px so Chrome never zoom when you type",
+      "Safe areas respected around the status bar and gesture bar",
+      "Heavy assets prefetched only when the phone is idle",
+    ],
+    next: `<h3>Install the app</h3>
+      <p class="tiny muted">Chrome shows the native install prompt when available. Otherwise use the three-dot menu and tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</p>
+      <button class="btn primary" id="platform-install-now" hidden>Install Ocean now</button>`,
+  },
+  web: {
+    name: "Web",
+    optimizeTitle: "Optimising for the web",
+    lede: "Ocean now fit your browser. Wide layout, keyboard control, instant navigation and drag-and-drop files.",
+    checks: [
+      "Wide desktop layout with the inspector beside the chat",
+      "Command palette on Ctrl/Cmd+K, view jumps on Alt+1 to 7",
+      "Questions mark (?) opens the keyboard shortcut sheet",
+      "Drag files or paste screenshots straight into the composer",
+      "Talk, Muse and Studio prefetched while the browser is idle",
+      "Versioned assets cached for a year, pages revalidated by ETag",
+    ],
+    next: `<h3>Pin it like an app</h3>
+      <p class="tiny muted">In Chrome or Edge, use the install icon in the address bar. On Safari, use <strong>File → Add to Dock</strong>. Everything works in the tab as well.</p>`,
+  },
+};
+
+function openPlatformGate() {
+  const gate = $("#platform-gate");
+  if (!gate) return;
+  const detected = window.OceanPlatform?.detected?.() || "web";
+  const current = window.OceanPlatform?.get?.() || detected;
+  state.gatePlatform = null;
+  $("#platform-choose").hidden = false;
+  $("#platform-optimize").hidden = true;
+  $("#platform-step").textContent = "Step 1 of 2";
+  const detectedEl = $("#platform-detected");
+  if (detectedEl) detectedEl.textContent = detected === "ios" ? "iPhone or iPad" : detected === "android" ? "Android phone" : "a computer browser";
+  $$("[data-detect-chip]", gate).forEach((chip) => { chip.hidden = chip.dataset.detectChip !== detected; });
+  $$("[data-platform-choice]", gate).forEach((card) => card.classList.toggle("recommended", card.dataset.platformChoice === detected));
+  gate.hidden = false;
+  document.body.classList.add("gate-open");
+  const focusTarget = $(`[data-platform-choice="${current}"]`, gate) || $("[data-platform-choice]", gate);
+  if (focusTarget) focusTarget.focus({ preventScroll: true });
+}
+
+function closePlatformGate() {
+  const gate = $("#platform-gate");
+  if (!gate) return;
+  gate.hidden = true;
+  document.body.classList.remove("gate-open");
+}
+
+function choosePlatform(id) {
+  const meta = PLATFORM_META[id];
+  if (!meta) return;
+  window.OceanPlatform?.set?.(id);
+  state.gatePlatform = id;
+  $("#platform-choose").hidden = true;
+  $("#platform-optimize").hidden = false;
+  $("#platform-step").textContent = "Step 2 of 2 · Optimised";
+  $("#platform-optimize-title").textContent = meta.optimizeTitle;
+  $("#platform-optimize-lede").textContent = meta.lede;
+  $("#platform-checks").innerHTML = meta.checks.map((check, index) =>
+    `<li style="--i:${index}"><span class="platform-tick" aria-hidden="true">✓</span><span>${escapeHtml(check)}</span></li>`
+  ).join("");
+  $("#platform-next").innerHTML = meta.next;
+  const install = $("#platform-install-now");
+  if (install) {
+    install.hidden = !window.OceanPlatform?.installable?.();
+    install.addEventListener("click", async () => {
+      const started = await window.OceanPlatform?.promptInstall?.();
+      if (started) toast("Ocean is installing");
+    });
+  }
+  $("#platform-continue")?.focus({ preventScroll: true });
+}
+
+function wirePlatformGate() {
+  $$("[data-platform-choice]").forEach((button) => {
+    button.addEventListener("click", () => choosePlatform(button.dataset.platformChoice));
+  });
+  $("#platform-back")?.addEventListener("click", () => {
+    $("#platform-choose").hidden = false;
+    $("#platform-optimize").hidden = true;
+    $("#platform-step").textContent = "Step 1 of 2";
+  });
+  $("#platform-continue")?.addEventListener("click", () => {
+    closePlatformGate();
+    const platform = window.OceanPlatform?.get?.() || "web";
+    toast("Ocean is optimised for " + (PLATFORM_META[platform]?.name || "you"));
+    if (state.view === "overview") renderOverview();
+  });
+  document.addEventListener("keydown", (event) => {
+    const gate = $("#platform-gate");
+    if (!gate || gate.hidden) return;
+    if (event.key === "Escape" && window.OceanPlatform?.chosen?.()) closePlatformGate();
+  });
+}
+
+let prefetched = false;
+function prefetchRoutes() {
+  if (prefetched) return;
+  prefetched = true;
+  const run = () => {
+    for (const href of ["/talk", "/muse", "/studio", "/pricing"]) {
+      const link = document.createElement("link");
+      link.rel = "prefetch";
+      link.href = href;
+      link.as = "document";
+      document.head.appendChild(link);
+    }
+  };
+  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 2500 });
+  else setTimeout(run, 1200);
+}
+
+function showShortcuts() {
+  openModal("Keyboard shortcuts", `
+    <div class="shortcut-grid">
+      <div><kbd>Ctrl</kbd><kbd>⌘</kbd> + <kbd>K</kbd><span>Command palette</span></div>
+      <div><kbd>/</kbd><span>Command palette from anywhere</span></div>
+      <div><kbd>?</kbd><span>This shortcut sheet</span></div>
+      <div><kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>7</kbd><span>Jump between views</span></div>
+      <div><kbd>Enter</kbd><span>Send in the chat</span></div>
+      <div><kbd>Shift</kbd> + <kbd>Enter</kbd><span>New line</span></div>
+      <div><kbd>Esc</kbd><span>Close panels and overlays</span></div>
+    </div>
+  `);
+}
+
+// ---------------- reward feedback (playground) ----------------
+
+function lastUserPromptText() {
+  for (let index = state.chat.length - 1; index >= 0; index -= 1) {
+    const message = state.chat[index];
+    if (message.role === "user" && typeof message.content === "string" && message.content.trim()) return message.content;
+  }
+  return "";
+}
+
+async function sendFeedback(index, rating) {
+  const message = state.chat[index];
+  if (!message || message.role !== "assistant" || !message.content) return;
+  if (message.feedback === rating) return;
+  message.feedback = rating;
+  renderMessages();
+  try {
+    await api("/v1/feedback", {
+      method: "POST",
+      body: {
+        request_id: message.requestId || null,
+        rating,
+        model: message.model || state.chatModel,
+        prompt: message.prompt || lastUserPromptText(),
+        reply: message.content,
+      },
+    });
+    toast(rating === "up" ? "Rewarded +1 · Ocean will lean into that" : "Noted −1 · Ocean will learn from this");
+  } catch (error) {
+    message.feedback = null;
+    renderMessages();
+    toast(error.message);
+  }
+}
+
+// ---------------- train view ----------------
+
+async function renderTrainView() {
+  const container = $("#view");
+  container.innerHTML = '<div class="empty">Loading rewards…</div>';
+  try {
+    const data = await api("/v1/rewards");
+    const stats = data.stats || {};
+    const lessons = data.lessons || [];
+    const recent = data.recent || [];
+    const avg = stats.avg_reward == null ? "—" : (stats.avg_reward > 0 ? "+" : "") + Number(stats.avg_reward).toFixed(2);
+    const positive = stats.positive_rate == null ? "—" : Math.round(stats.positive_rate * 100) + "%";
+    const last7 = stats.last7_avg == null ? "—" : (stats.last7_avg > 0 ? "+" : "") + Number(stats.last7_avg).toFixed(2);
+    const isAdmin = state.me?.role === "admin";
+    container.innerHTML = `
+      <div class="stat-grid">
+        ${statCard("Reward score", avg, num(stats.scored || 0) + " replies scored")}
+        ${statCard("Thumbs up", positive, num(stats.up || 0) + " up · " + num(stats.down || 0) + " down")}
+        ${statCard("Last 7 days", last7, "Average reward")}
+        ${statCard("Lessons", num(stats.lessons || 0), "Taught to Ocean")}
+      </div>
+
+      <section class="card mt-16">
+        <div class="card-head">
+          <div><h2 class="card-title">Teach Ocean</h2><p class="card-sub">A lesson becomes part of her system prompt on the next chat. Corrections from a thumbs down are added automatically.</p></div>
+        </div>
+        <div class="field-row">
+          <div class="field" style="max-width:180px"><label for="lesson-kind">Kind</label>
+            <select id="lesson-kind">
+              <option value="preference">Preference</option>
+              <option value="style">Style</option>
+              <option value="correction">Correction</option>
+              <option value="fact">Fact</option>
+              <option value="avoid">Avoid</option>
+            </select>
+          </div>
+          <div class="field" style="flex:1 1 260px"><label for="lesson-text">Lesson Ocean should keep</label><input id="lesson-text" maxlength="400" placeholder="e.g. Lead with the answer, then the detail."></div>
+          <button class="btn primary" id="add-lesson" type="button">Teach Ocean</button>
+        </div>
+        ${lessons.length ? `<div class="lesson-list">${lessons.map((lesson) => `
+          <div class="lesson-row">
+            <span class="badge neutral">${escapeHtml(lesson.kind)}</span>
+            <span class="lesson-text">${escapeHtml(lesson.instruction)}</span>
+            ${lesson.source === "feedback" ? '<span class="tiny muted">from feedback</span>' : ""}
+            <button class="btn sm ghost" type="button" data-remove-lesson="${escapeHtml(lesson.id)}" aria-label="Remove lesson">Remove</button>
+          </div>`).join("")}</div>`
+          : '<p class="tiny muted" style="margin-top:12px">No lessons yet. Rate a reply down and add a correction, or type the first lesson above.</p>'}
+      </section>
+
+      <section class="card mt-16">
+        <div class="card-head">
+          <div><h2 class="card-title">Reward loop</h2><p class="card-sub">Every reply gets an automatic score from its shape and quality. A thumbs up or down carries more weight, and the highest-reward exchanges plus every lesson are compiled into the learned policy attached to future chats.</p></div>
+          ${isAdmin ? '<button class="btn ghost" id="train-compile" type="button">Compile policy now</button>' : ""}
+        </div>
+        <div class="mini-bars" aria-label="Recent reward balance">
+          <span class="mini-bar up" style="width:${stats.up || stats.down ? Math.round(((stats.up || 0) / ((stats.up || 0) + (stats.down || 0))) * 100) : 50}%"></span>
+          <span class="mini-bar down" style="width:${stats.up || stats.down ? Math.round(((stats.down || 0) / ((stats.up || 0) + (stats.down || 0))) * 100) : 50}%"></span>
+        </div>
+        <p class="tiny muted" style="margin-top:8px">Policy block: ${num((data.policy?.prompt_text || "").length)} characters · ${num((data.policy?.exemplars || []).length)} top-rated examples.</p>
+      </section>
+
+      <section class="card mt-16">
+        <div class="card-head"><div><h2 class="card-title">Recent scores</h2><p class="card-sub">The newest replies in the reward log.</p></div></div>
+        ${recent.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Reward</th><th>Prompt</th><th>Reply</th></tr></thead><tbody>
+          ${recent.map((item) => `<tr>
+            <td class="cell-mono">${escapeHtml(timeAgo(item.ts))}</td>
+            <td><span class="badge ${item.reward >= 0.25 ? "ok" : item.reward < 0 ? "err" : "neutral"}">${item.reward > 0 ? "+" : ""}${Number(item.reward || 0).toFixed(2)}${item.user ? (item.user.reward > 0 ? " · 👍" : item.user.reward < 0 ? " · 👎" : "") : ""}</span></td>
+            <td class="cell-strong">${escapeHtml(item.prompt || "—")}</td>
+            <td class="muted">${escapeHtml(item.reply || "—")}</td>
+          </tr>`).join("")}
+        </tbody></table></div>` : '<div class="empty">No scored replies yet. Send a message in Playground and rate the reply.</div>'}
+      </section>
+    `;
+    $("#add-lesson")?.addEventListener("click", async () => {
+      const input = $("#lesson-text");
+      const instruction = input.value.trim();
+      if (instruction.length < 2) {
+        toast("Type a lesson first");
+        input.focus();
+        return;
+      }
+      const button = $("#add-lesson");
+      button.disabled = true;
+      try {
+        await api("/v1/teach", { method: "POST", body: { instruction, kind: $("#lesson-kind").value } });
+        toast("Lesson saved · Ocean will use it on the next chat");
+        renderTrainView();
+      } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+      }
+    });
+    $$("[data-remove-lesson]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        try {
+          await api("/v1/teaching/" + encodeURIComponent(button.dataset.removeLesson), { method: "DELETE" });
+          toast("Lesson removed");
+          renderTrainView();
+        } catch (error) {
+          toast(error.message);
+        }
+      });
+    });
+    $("#train-compile")?.addEventListener("click", async () => {
+      const button = $("#train-compile");
+      button.disabled = true;
+      try {
+        const result = await api("/v1/rewards/train", { method: "POST" });
+        toast("Policy compiled · " + result.lessons + " lessons, " + result.exemplars + " examples");
+        renderTrainView();
+      } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+      }
+    });
+  } catch (error) {
+    container.innerHTML = `<div class="card"><h2 class="card-title">Could not load rewards</h2><p class="muted">${escapeHtml(error.message)}</p></div>`;
+  }
 }
 
 window.__ocean = { state, authenticate, setView, openMoreSheet, closeMoreSheet, openCommandPalette, closeCommandPalette };

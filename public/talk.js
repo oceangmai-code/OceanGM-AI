@@ -509,6 +509,40 @@
     return turn;
   }
 
+  function addFeedback(turn, requestId, promptText, replyText) {
+    if (!replyText) return;
+    var row = document.createElement("div");
+    row.className = "turn-feedback";
+    var up = document.createElement("button");
+    up.type = "button";
+    up.className = "fb-btn";
+    up.setAttribute("aria-label", "Good reply");
+    up.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4v-9z"/><path d="M7 11l4-8a2 2 0 0 1 2 2v5h5.2a2 2 0 0 1 2 2.4l-1.4 6.6a2 2 0 0 1-2 2H7"/></svg>';
+    var down = document.createElement("button");
+    down.type = "button";
+    down.className = "fb-btn";
+    down.setAttribute("aria-label", "Bad reply");
+    down.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 13V4h3v9z"/><path d="M17 13l-4 8a2 2 0 0 1-2-2v-5H5.8a2 2 0 0 1-2-2.4l1.4-6.6a2 2 0 0 1 2-2H17"/></svg>';
+    function send(rating) {
+      if (row.dataset.sent === rating) return;
+      row.dataset.sent = rating;
+      up.classList.toggle("active", rating === "up");
+      down.classList.toggle("active", rating === "down");
+      fetch("/v1/feedback", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + apiKey },
+        body: JSON.stringify({ request_id: requestId, rating: rating, prompt: promptText, reply: replyText, model: model }),
+      }).then(function (response) {
+        toast(response.ok ? (rating === "up" ? "Rewarded +1. She will lean into that." : "Noted. She will learn from it.") : "Could not save feedback.");
+      }).catch(function () { toast("Could not save feedback."); });
+    }
+    up.addEventListener("click", function () { send("up"); });
+    down.addEventListener("click", function () { send("down"); });
+    row.appendChild(up);
+    row.appendChild(down);
+    turn.appendChild(row);
+  }
+
   /* ---------------- attachments ---------------- */
 
   function formatBytes(bytes) {
@@ -703,6 +737,7 @@
         failure.status = response.status;
         throw failure;
       }
+      var requestId = response.headers.get("x-request-id") || null;
       if (!response.body) throw new Error("This browser could not stream the reply.");
 
       var reader = response.body.getReader();
@@ -746,6 +781,7 @@
           acc = cleaned;
           say.textContent = acc;
         }
+        addFeedback(turn, requestId, text, acc);
       }
     } catch (error) {
       if (error && error.status === 401) {

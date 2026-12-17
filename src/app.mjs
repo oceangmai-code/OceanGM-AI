@@ -44,7 +44,9 @@ import { FileStore, MAX_FILE_BYTES, parseDataUri, parseMultipart, publicFile } f
 import { DOCUMENT_FORMATS, buildDocument, normalizeFormat, safeFilename } from "./documents.mjs";
 import { renderComposition, renderMusic } from "./synth.mjs";
 import { buildMuseSystem, normalizeMusePlan, publicMusePlan, sanitizeDevice } from "./muse.mjs";
-import { withPersona } from "./persona.mjs";
+import { withPersona, withRewardPolicy } from "./persona.mjs";
+import { RewardStore } from "./rewards.mjs";
+import { PLANS, WaitlistStore, createCheckoutSession, normalizePlan, planLimits, publicPlans } from "./plans.mjs";
 import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChord } from "./music.mjs";
 import { WEB_SYSTEM, fetchWebPage, webEvidence, webResearch, webSearch } from "./web.mjs";
 import { agentFilePath, runAgent } from "./agent.mjs";
@@ -123,6 +125,8 @@ class App {
     this.limiter = new SlidingWindowLimiter();
     this.semaphore = new Semaphore(config.concurrency || 8);
     this.videoJobs = new Map();
+    this.rewards = new RewardStore(this.config._dir);
+    this.waitlist = new WaitlistStore(path.join(this.config._dir, "waitlist.ndjson"));
     this.routes = this.buildRoutes();
   }
 
@@ -131,6 +135,8 @@ class App {
     this.sessions = await new SessionStore(path.join(this.config._dir, "sessions.json")).init();
     this.usage = await new UsageStore(path.join(this.config._dir, "usage.ndjson")).init();
     this.files = await new FileStore(path.join(this.config._dir, "files")).init();
+    await this.rewards.init();
+    await this.waitlist.init();
     this.refreshCatalogs().catch((error) => log("warn", "catalog refresh failed", { error: error.message }));
     return this;
   }
@@ -174,6 +180,15 @@ class App {
       { method: "POST", path: "/v1/files/generate", auth: true, body: true, handler: this.generateFile },
       { method: "POST", path: "/v1/muse", auth: true, body: true, handler: this.muse },
       { method: "GET", path: "/v1/creations", auth: true, handler: this.listCreations },
+      { method: "GET", path: "/v1/plans", auth: false, handler: this.plans },
+      { method: "POST", path: "/v1/waitlist", auth: false, body: true, handler: this.waitlistJoin },
+      { method: "POST", path: "/v1/checkout", auth: false, body: true, handler: this.checkout },
+      { method: "POST", path: "/v1/feedback", auth: true, body: true, handler: this.feedback },
+      { method: "GET", path: "/v1/rewards", auth: true, handler: this.rewardStats },
+      { method: "POST", path: "/v1/rewards/train", auth: true, admin: true, handler: this.rewardTrain },
+      { method: "GET", path: "/v1/teaching", auth: true, handler: this.listTeaching },
+      { method: "POST", path: "/v1/teach", auth: true, body: true, handler: this.addTeaching },
+      { method: "DELETE", path: "/v1/teaching/:id", auth: true, handler: this.deleteTeaching },
       { method: "GET", path: "/public/media/:id", auth: false, handler: this.publicMedia },
       { method: "GET", path: "/v1/me", auth: true, handler: this.me },
       { method: "GET", path: "/v1/usage", auth: true, handler: this.myUsage },
@@ -398,10 +413,18 @@ class App {
       if (!model || seen.has(model)) return;
       const alias = ALIASES[model];
       if (alias?.kind === "embedding") return;
-      const providers = providerOrder(this.config, model).filter((id) => usable(this.providers[id]));
+      let target = model;
+      let providers = providerOrder(this.config, model).filter((id) => usable(this.providers[id]));
+      // "provider/model" pins the request to that provider with the prefix removed.
+      const slash = model.indexOf("/");
+      const prefix = slash > 0 ? model.slice(0, slash).toLowerCase() : "";
+      if (prefix && prefix !== "openrouter" && this.config.providers[prefix] && usable(this.providers[prefix])) {
+        target = model.slice(slash + 1);
+        providers = [prefix];
+      }
       if (!providers.length) return;
       seen.add(model);
-      candidates.push({ model, providers });
+      candidates.push({ model: target, providers });
     };
     for (const target of resolved.targets || []) add(target);
     const extra = Array.isArray(body?.fallbacks) ? body.fallbacks : [];
@@ -417,6 +440,11 @@ class App {
     validateChatBody(body);
     if (Array.isArray(body.messages)) {
       body.messages = withPersona(await this.files.expandMessages(body.messages, ctx.record));
+      const rewardPrompt = this.rewards.promptText();
+      if (rewardPrompt) {
+        body.messages = withRewardPolicy(body.messages, rewardPrompt);
+        ctx.res.setHeader("x-ocean-reward-policy", String(this.rewards.listLessons().length));
+      }
     }
     if (body.music === true) {
       body.messages = [{ role: "system", content: MUSIC_SYSTEM }, ...body.messages];
@@ -483,6 +511,7 @@ class App {
           await this.streamDeliberate(ctx, { body, requested, plan, intellect });
         } else {
           const result = await this.deliberateChat(ctx, { body, requested, plan, intellect });
+          this.recordAutoReward(ctx, { body, requested, text: extractText(result.response) });
           this.recordUsage({
             record: ctx.record,
             model: requested,
@@ -526,6 +555,7 @@ class App {
           await this.streamChat(ctx, { body, requested, plan: fallbackPlan, intellect: fallbackIntellect });
         } else {
           const fallback = await this.completeChat(ctx, { body, requested, plan: fallbackPlan });
+          this.recordAutoReward(ctx, { body, requested, text: extractText(fallback.response) });
           fallback.response.ocean = {
             ...(fallback.response.ocean || {}),
             intellect: { mode: "standard", requested: intellect.mode, fallback: true },
@@ -546,6 +576,7 @@ class App {
       await this.streamChat(ctx, { body, requested, plan, intellect });
     } else {
       const result = await this.completeChat(ctx, { body, requested, plan });
+      this.recordAutoReward(ctx, { body, requested, text: extractText(result.response) });
       sendJson(ctx.res, 200, result.response, {
         "x-ocean-model": requested,
         "x-ocean-upstream": result.upstream,
@@ -815,6 +846,7 @@ class App {
     });
     sseWrite(ctx.res, "[DONE]");
     ctx.res.end();
+    this.recordAutoReward(ctx, { body, requested, text: content });
     this.recordUsage({
       record: ctx.record,
       model: requested,
@@ -999,6 +1031,7 @@ class App {
     }
     sseWrite(ctx.res, "[DONE]");
     ctx.res.end();
+    this.recordAutoReward(ctx, { body, requested, text });
     this.recordUsage({
       record: ctx.record,
       model: requested,
@@ -1013,6 +1046,22 @@ class App {
       body,
       text,
     });
+  }
+
+  recordAutoReward(ctx, { body, requested, text }) {
+    try {
+      if (!ctx?.requestId || !String(text || "").trim()) return;
+      const prompt = lastUserText(Array.isArray(body?.messages) ? body.messages : []);
+      this.rewards.recordAuto({
+        requestId: ctx.requestId,
+        keyId: ctx.record?.id || null,
+        model: requested || null,
+        prompt,
+        reply: String(text).slice(0, 4000),
+      });
+    } catch (error) {
+      log("warn", "could not score a reply", { error: error?.message || String(error) });
+    }
   }
 
   async embeddings(ctx) {
@@ -2611,6 +2660,7 @@ class App {
     if (pathname === "/muse") pathname = "/muse.html";
     if (pathname === "/install") pathname = "/install.html";
     if (pathname === "/studio") pathname = "/studio.html";
+    if (pathname === "/pricing") pathname = "/pricing.html";
     if (pathname === "/favicon.ico") pathname = "/favicon.svg";
     const relative = pathname.replace(/^\/+/, "");
     if (relative.includes("..")) return false;
@@ -2635,9 +2685,12 @@ class App {
           ? "no-cache"
           : versioned
             ? "public, max-age=31536000, immutable"
-            : "public, max-age=300, must-revalidate",
+            : "public, max-age=300, stale-while-revalidate=86400",
       };
-      if (ext === ".html") headers["content-security-policy"] = CONTENT_SECURITY_POLICY;
+      if (ext === ".html") {
+        headers["content-security-policy"] = CONTENT_SECURITY_POLICY;
+        headers.link = "</ocean.css>; rel=preload; as=style, </theme.js>; rel=preload; as=script";
+      }
       if (isCompressible(contentType)) {
         const encoding = acceptedEncoding(ctx.req);
         if (encoding) {
@@ -2676,9 +2729,18 @@ class App {
     const filePath = path.join(PUBLIC_DIR, "index.html");
     try {
       const html = await fsp.readFile(filePath);
+      const stat = await fsp.stat(filePath);
+      const etag = '"' + stat.size.toString(16) + "-" + Math.floor(stat.mtimeMs).toString(16) + '"';
+      if (ctx.req.headers["if-none-match"] === etag) {
+        ctx.res.writeHead(304, { etag, "cache-control": "no-cache" });
+        ctx.res.end();
+        return true;
+      }
       const headers = {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-cache",
+        etag,
+        link: "</ocean.css>; rel=preload; as=style, </theme.js>; rel=preload; as=script",
         "content-security-policy": CONTENT_SECURITY_POLICY,
       };
       const encoding = acceptedEncoding(ctx.req);
@@ -2697,6 +2759,98 @@ class App {
     } catch {
       return false;
     }
+  }
+
+  plans(ctx) {
+    sendJson(ctx.res, 200, { object: "ocean.plans", ...publicPlans() });
+  }
+
+  async waitlistJoin(ctx) {
+    const body = ctx.body || {};
+    try {
+      const { entry, duplicate } = this.waitlist.join({ email: body.email, plan: body.plan || "plus", source: body.source || "pricing" });
+      sendJson(ctx.res, duplicate ? 200 : 201, { object: "ocean.waitlist", entry: { id: entry.id, plan: entry.plan }, duplicate });
+    } catch (error) {
+      throw new HttpError(400, error.message || "Enter a valid email address.", { code: "invalid_email", param: "email" });
+    }
+  }
+
+  async checkout(ctx) {
+    const body = ctx.body || {};
+    const plan = normalizePlan(body.plan);
+    if (!plan || plan === "free") {
+      throw new HttpError(400, "plan must be plus or pro.", { code: "invalid_plan", param: "plan" });
+    }
+    const origin = String(ctx.req.headers.origin || "").replace(/\/+$/, "");
+    try {
+      const session = await createCheckoutSession({ plan, email: body.email || "", origin });
+      sendJson(ctx.res, 200, { object: "ocean.checkout", ...session });
+    } catch (error) {
+      throw new HttpError(502, error.message || "Checkout could not be created.", { code: "checkout_failed" });
+    }
+  }
+
+  async feedback(ctx) {
+    const body = ctx.body || {};
+    const tags = Array.isArray(body.tags) ? body.tags : body.tag ? [body.tag] : [];
+    let result;
+    try {
+      result = this.rewards.feedback({
+        requestId: body.request_id || body.requestId || null,
+        keyId: ctx.record?.id || null,
+        model: body.model || null,
+        prompt: body.prompt || "",
+        reply: body.reply || "",
+        rating: body.rating ?? body.score,
+        tags,
+        note: body.note || "",
+        correction: body.correction || "",
+      });
+    } catch (error) {
+      throw new HttpError(400, error.message, { code: "invalid_feedback", param: "rating" });
+    }
+    sendJson(ctx.res, 201, {
+      object: "ocean.feedback",
+      id: result.record.id,
+      reward: result.record.combined,
+      lesson: result.lesson || null,
+      stats: this.rewards.stats(),
+    }, { "x-ocean-reward": String(result.record.combined) });
+  }
+
+  rewardStats(ctx) {
+    sendJson(ctx.res, 200, {
+      object: "ocean.rewards",
+      stats: this.rewards.stats(),
+      policy: this.rewards.policy(),
+      lessons: this.rewards.listLessons(),
+      recent: this.rewards.recent(24),
+    });
+  }
+
+  rewardTrain(ctx) {
+    const summary = this.rewards.train();
+    sendJson(ctx.res, 200, { object: "ocean.reward_training", ...summary, stats: this.rewards.stats() });
+  }
+
+  listTeaching(ctx) {
+    sendJson(ctx.res, 200, { object: "ocean.teaching", lessons: this.rewards.listLessons(), prompt_text: this.rewards.promptText(), stats: this.rewards.stats() });
+  }
+
+  addTeaching(ctx) {
+    const body = ctx.body || {};
+    try {
+      const lesson = this.rewards.teach({ instruction: body.instruction, kind: body.kind || "preference", source: "manual" });
+      sendJson(ctx.res, 201, { object: "ocean.lesson", lesson, stats: this.rewards.stats() });
+    } catch (error) {
+      throw new HttpError(400, error.message || "Could not save that lesson.", { code: "invalid_lesson", param: "instruction" });
+    }
+  }
+
+  deleteTeaching(ctx, params) {
+    const removed = this.rewards.removeLesson(params.id);
+    if (!removed) throw new HttpError(404, "No lesson with that id.", { code: "lesson_not_found" });
+    sendJson(ctx.res, 200, { object: "ocean.lesson.deleted", id: params.id, stats: this.rewards.stats() });
   }
 
   async adminOverview(ctx) {
@@ -2764,6 +2918,7 @@ class App {
       name: body.name || "Untitled key",
       role,
       limits: body.limits || {},
+      plan: normalizePlan(body.plan),
     });
     sendJson(ctx.res, 201, { object: "ocean.key.created", key: plaintext, record });
   }
@@ -2781,6 +2936,13 @@ class App {
         }
       }
       body.role = next;
+    }
+    if (body.plan !== undefined) {
+      const plan = normalizePlan(body.plan);
+      if (body.plan !== null && body.plan !== "" && !plan) {
+        throw new HttpError(400, "plan must be free, plus or pro.", { code: "invalid_plan", param: "plan" });
+      }
+      body.plan = plan;
     }
     const record = this.keys.update(params.id, body);
     sendJson(ctx.res, 200, { object: "ocean.key", record });

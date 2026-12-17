@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.5.0";
+export const VERSION = "1.6.0";
 
 export const ALIASES = {
   ocean: {
@@ -207,6 +207,45 @@ const DEFAULT_CONFIG = {
       apiKeyEnv: "GROQ_API_KEY",
       apiKeyEnc: null,
     },
+    // Every provider below speaks OpenAI's /v1 shape. Adding a key here (or in
+    // Settings) makes its whole model catalogue appear in /v1/models and usable
+    // by its plain model id. OpenRouter alone carries hundreds of models.
+    deepseek: {
+      enabled: true,
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKeyEnv: "DEEPSEEK_API_KEY",
+      apiKeyEnc: null,
+    },
+    xai: {
+      enabled: true,
+      baseUrl: "https://api.x.ai/v1",
+      apiKeyEnv: "XAI_API_KEY",
+      apiKeyEnc: null,
+    },
+    mistral: {
+      enabled: true,
+      baseUrl: "https://api.mistral.ai/v1",
+      apiKeyEnv: "MISTRAL_API_KEY",
+      apiKeyEnc: null,
+    },
+    together: {
+      enabled: true,
+      baseUrl: "https://api.together.xyz/v1",
+      apiKeyEnv: "TOGETHER_API_KEY",
+      apiKeyEnc: null,
+    },
+    fireworks: {
+      enabled: true,
+      baseUrl: "https://api.fireworks.ai/inference/v1",
+      apiKeyEnv: "FIREWORKS_API_KEY",
+      apiKeyEnc: null,
+    },
+    cerebras: {
+      enabled: true,
+      baseUrl: "https://api.cerebras.ai/v1",
+      apiKeyEnv: "CEREBRAS_API_KEY",
+      apiKeyEnc: null,
+    },
   },
 };
 
@@ -405,6 +444,12 @@ export function providerLabel(id) {
     openai: "OpenAI",
     openrouter: "OpenRouter",
     groq: "Groq",
+    deepseek: "DeepSeek",
+    xai: "xAI",
+    mistral: "Mistral",
+    together: "Together AI",
+    fireworks: "Fireworks AI",
+    cerebras: "Cerebras",
   }[id] || id;
 }
 
@@ -484,5 +529,16 @@ export function providerOrder(config, model) {
   if (/^(gpt|o\d)/i.test(model) && providerConfigured(config, "openai")) push("openai");
   if (model.includes("/") && providerConfigured(config, "openrouter")) push("openrouter");
   if (/^(llama|mixtral|gemma|qwen)/i.test(model) && providerConfigured(config, "groq")) push("groq");
+  // Direct routes for the extra OpenAI-compatible providers. A model id that
+  // carries a provider prefix ("xai/grok-4") is sent there with the prefix
+  // removed by the candidate builder.
+  const slash = model.indexOf("/");
+  const prefix = slash > 0 ? model.slice(0, slash).toLowerCase() : "";
+  if (config.providers[prefix] && providerConfigured(config, prefix) && prefix !== "openrouter") push(prefix);
+  if (/^deepseek/i.test(model) && providerConfigured(config, "deepseek")) push("deepseek");
+  if (/^grok/i.test(model) && providerConfigured(config, "xai")) push("xai");
+  if (/^(mistral|magistral|codestral|devstral|pixtral)/i.test(model) && providerConfigured(config, "mistral")) push("mistral");
+  if (/^(meta-llama|Qwen|deepseek-ai|mistralai)\//i.test(model) && providerConfigured(config, "together")) push("together");
+  if (/^(accounts\/fireworks\/models\/|fireworks\/)/i.test(model) && providerConfigured(config, "fireworks")) push("fireworks");
   return order;
 }

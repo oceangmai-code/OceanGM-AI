@@ -14,6 +14,7 @@ import { unzip } from "../src/documents.mjs";
 import { ffmpegAvailable } from "../src/motion.mjs";
 import { htmlToText, parseDuckDuckGoLite } from "../src/web.mjs";
 import { isAbortError, timeoutSignal } from "../src/util.mjs";
+import { normalizeRating, scoreReply } from "../src/rewards.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -1490,7 +1491,7 @@ describe("OCEAN AI", () => {
 
     const plain = await fetch(base + "/ocean.css");
     assert.equal(plain.status, 200);
-    assert.equal(plain.headers.get("cache-control"), "public, max-age=300, must-revalidate");
+    assert.equal(plain.headers.get("cache-control"), "public, max-age=300, stale-while-revalidate=86400");
     const etag = plain.headers.get("etag");
     assert.ok(etag);
 
@@ -1955,6 +1956,189 @@ describe("OCEAN AI", () => {
         else process.env.OCEAN_ADMIN_KEY = previous;
         await fsp.rm(dir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("rewards, plans and the platform release", () => {
+    test("automatic reward scoring and rating normalisation", () => {
+      assert.equal(normalizeRating("up"), 1);
+      assert.equal(normalizeRating("down"), -1);
+      assert.equal(normalizeRating(5), 1);
+      assert.equal(normalizeRating(3), 0);
+      assert.equal(normalizeRating(1), 1);
+      assert.equal(normalizeRating("nonsense"), 0);
+
+      const good = scoreReply({ prompt: "How do I reset my router? Give me the steps.", reply: "1. Unplug it for 10 seconds.\n2. Plug it back in.\n3. Wait two minutes." });
+      const bad = scoreReply({ prompt: "How do I reset my router?", reply: "I'm sorry, but I can't help with that." });
+      assert.ok(good.reward > 0.25, "structured complete reply earns a positive reward");
+      assert.ok(good.reasons.includes("structured for a list request"));
+      assert.ok(bad.reward < 0, "refusal boilerplate earns a negative reward");
+      assert.ok(bad.reasons.includes("refusal phrasing"));
+      assert.equal(scoreReply({ prompt: "x", reply: "" }).reward, -1);
+    });
+
+    test("plans are public and waitlist entries are stored once", async () => {
+      const plans = await call("/v1/plans", { key: null });
+      assert.equal(plans.response.status, 200);
+      assert.deepEqual(plans.payload.plans.map((plan) => plan.id), ["free", "plus", "pro"]);
+      assert.equal(plans.payload.plans.find((plan) => plan.id === "plus").price, 9);
+      assert.deepEqual(plans.payload.plans.find((plan) => plan.id === "pro").models, ["*"]);
+      assert.equal(plans.payload.plans.find((plan) => plan.id === "free").price, 0);
+
+      const email = "launch-" + Date.now() + "@example.com";
+      const first = await call("/v1/waitlist", { key: null, method: "POST", body: { email, plan: "plus" } });
+      assert.equal(first.response.status, 201);
+      assert.equal(first.payload.entry.plan, "plus");
+      assert.equal(first.payload.duplicate, false);
+      const again = await call("/v1/waitlist", { key: null, method: "POST", body: { email: email.toUpperCase(), plan: "pro" } });
+      assert.equal(again.response.status, 200);
+      assert.equal(again.payload.duplicate, true);
+      const invalid = await call("/v1/waitlist", { key: null, method: "POST", body: { email: "not-an-email" } });
+      assert.equal(invalid.response.status, 400);
+      const lines = fs.readFileSync(path.join(tempDir, "waitlist.ndjson"), "utf8").trim().split("\n").filter(Boolean);
+      assert.equal(lines.length, 1);
+    });
+
+    test("checkout reports unconfigured without Stripe and validates the plan", async () => {
+      const previous = process.env.STRIPE_SECRET_KEY;
+      delete process.env.STRIPE_SECRET_KEY;
+      try {
+        const result = await call("/v1/checkout", { key: null, method: "POST", body: { plan: "plus", email: "buyer@example.com" } });
+        assert.equal(result.response.status, 200);
+        assert.equal(result.payload.configured, false);
+        assert.equal(result.payload.plan, "plus");
+        const bad = await call("/v1/checkout", { key: null, method: "POST", body: { plan: "free" } });
+        assert.equal(bad.response.status, 400);
+      } finally {
+        if (previous === undefined) delete process.env.STRIPE_SECRET_KEY;
+        else process.env.STRIPE_SECRET_KEY = previous;
+      }
+    });
+
+    test("feedback, corrections and lessons feed the next chat's system prompt", async () => {
+      const prompt = "Reward loop probe " + Date.now() + ": name one ocean.";
+      const chat = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "ocean-flash", messages: [{ role: "user", content: prompt }], temperature: 0.4 },
+      });
+      assert.equal(chat.response.status, 200);
+      const requestId = chat.response.headers.get("x-request-id");
+      assert.ok(requestId, "chat responses carry x-request-id so feedback can find the reply");
+
+      const correction = "Always sign off with a wave, Ashton.";
+      const feedback = await call("/v1/feedback", {
+        method: "POST",
+        body: { request_id: requestId, rating: "down", correction, tags: ["tone"] },
+      });
+      assert.equal(feedback.response.status, 201);
+      assert.ok(feedback.payload.reward < 0);
+      assert.equal(feedback.payload.lesson.instruction, correction);
+      assert.equal(feedback.payload.lesson.kind, "correction");
+      assert.equal(feedback.payload.stats.down, 1);
+
+      const stats = await call("/v1/rewards");
+      assert.equal(stats.response.status, 200);
+      assert.ok(stats.payload.stats.scored >= 1);
+      assert.ok(stats.payload.policy.prompt_text.includes(correction));
+      assert.ok(stats.payload.recent.some((item) => item.request_id === requestId));
+
+      // The next chat request carries the learned policy in its system message.
+      const before = openAIState.calls.length;
+      const next = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "ocean-flash", messages: [{ role: "user", content: "Second probe " + Date.now() }] },
+      });
+      assert.equal(next.response.status, 200);
+      assert.ok(next.response.headers.get("x-ocean-reward-policy") !== null);
+      const sent = openAIState.calls[before];
+      assert.ok(sent, "the mock received the follow-up call");
+      assert.ok(String(sent.body.messages[0].content).includes(correction), "lesson is attached to the system prompt");
+
+      // A caller that sends its own system prompt still gets the lesson appended.
+      const beforeOwn = openAIState.calls.length;
+      await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "ocean-flash", messages: [{ role: "system", content: "You are a test." }, { role: "user", content: "Third probe " + Date.now() }] },
+      });
+      const own = openAIState.calls[beforeOwn];
+      assert.ok(String(own.body.messages[0].content).startsWith("You are a test."));
+      assert.ok(String(own.body.messages[0].content).includes(correction));
+    });
+
+    test("teaching lessons can be added, listed, removed and trained", async () => {
+      const added = await call("/v1/teach", { method: "POST", body: { instruction: "Keep answers under 120 words unless asked.", kind: "style" } });
+      assert.equal(added.response.status, 201);
+      const lessonId = added.payload.lesson.id;
+      assert.equal(added.payload.lesson.kind, "style");
+
+      const list = await call("/v1/teaching");
+      assert.equal(list.response.status, 200);
+      assert.ok(list.payload.lessons.some((lesson) => lesson.id === lessonId));
+      assert.ok(list.payload.prompt_text.includes("Keep answers under 120 words"));
+
+      const memberKey = await makeKey({ name: "lesson member", role: "member" });
+      const forbidden = await call("/v1/rewards/train", { method: "POST", key: memberKey });
+      assert.equal(forbidden.response.status, 403);
+
+      const trained = await call("/v1/rewards/train", { method: "POST" });
+      assert.equal(trained.response.status, 200);
+      assert.ok(trained.payload.lessons >= 2);
+      assert.ok(fs.existsSync(path.join(tempDir, "reward-policy.json")));
+
+      const removed = await call("/v1/teaching/" + lessonId, { method: "DELETE" });
+      assert.equal(removed.response.status, 200);
+      const missing = await call("/v1/teaching/" + lessonId, { method: "DELETE" });
+      assert.equal(missing.response.status, 404);
+    });
+
+    test("keys created with a plan inherit the plan's limits and model allowlist", async () => {
+      const created = await call("/admin/keys", { method: "POST", body: { name: "free tier", role: "member", plan: "free" } });
+      assert.equal(created.response.status, 201);
+      assert.equal(created.payload.record.plan, "free");
+      assert.equal(created.payload.record.limits.rpm, 20);
+      assert.equal(created.payload.record.limits.dailyRequests, 50);
+      assert.ok(created.payload.record.limits.allowedModels.includes("ocean-hydrogen"));
+      const freeKey = created.payload.key;
+
+      const denied = await call("/v1/chat/completions", {
+        method: "POST",
+        key: freeKey,
+        body: { model: "ocean-neon", messages: [{ role: "user", content: "Hello" }] },
+      });
+      assert.equal(denied.response.status, 403);
+      assert.equal(denied.payload.error.code, "model_not_allowed");
+
+      const patched = await call("/admin/keys/" + created.payload.record.id, { method: "PATCH", body: { plan: "pro" } });
+      assert.equal(patched.response.status, 200);
+      assert.equal(patched.payload.record.plan, "pro");
+      assert.equal(patched.payload.record.limits.rpm, 240);
+      assert.equal(patched.payload.record.limits.allowedModels, null);
+    });
+
+    test("the platform window, pricing page and asset preloads are served", async () => {
+      const home = await fetch("http://127.0.0.1:" + app._port + "/");
+      const html = await home.text();
+      assert.equal(home.status, 200);
+      assert.ok(html.includes("id=\"platform-gate\""), "first-run platform window is part of the console");
+      assert.ok(html.includes('data-platform-choice="ios"') && html.includes('data-platform-choice="android"') && html.includes('data-platform-choice="web"'));
+      assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
+      assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
+      assert.ok(html.includes('rel="modulepreload"'));
+      assert.ok(html.includes("20261217b"));
+      assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
+
+      const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
+      const pricingHtml = await pricing.text();
+      assert.equal(pricing.status, 200);
+      assert.ok(pricingHtml.includes("Plans that grow with you"));
+      assert.ok(pricingHtml.includes('data-plan="plus"'));
+      assert.ok(pricingHtml.includes('src="/pricing.js'));
+
+      const theme = await fetch("http://127.0.0.1:" + app._port + "/theme.js");
+      const themeJs = await theme.text();
+      assert.ok(themeJs.includes("OceanPlatform") && themeJs.includes("beforeinstallprompt"));
+      const talk = await fetch("http://127.0.0.1:" + app._port + "/talk.js");
+      assert.ok((await talk.text()).includes("addFeedback"));
     });
   });
 

@@ -35,11 +35,28 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       # Optional: point the brain at any OpenAI-compatible endpoint instead.
-      # Leave both blank to use Google Gemini above.
+      # Leave both blank to use Google Gemini above. For a self-hosted Qwen4:
+      # base http://<gpu-box>:11434/v1 and model qwen4:35b-a3b-q4_K_M.
       - key: OCEAN_BRAIN_BASE_URL
         value: ""
       - key: OCEAN_BRAIN_MODEL
         value: ""
+      # Optional extra model providers (add keys in the dashboard to list
+      # hundreds of models in /v1/models; OpenRouter is the big one).
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: XAI_API_KEY
+        sync: false
+      # Optional billing: turns /pricing checkout on. Leave blank to collect
+      # waitlist signups only.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PRICE_PLUS
+        sync: false
+      - key: STRIPE_PRICE_PRO
+        sync: false
     disk:
       name: ocean-data
       mountPath: /var/data

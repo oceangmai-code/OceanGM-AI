@@ -1,6 +1,6 @@
 # OCEAN AI
 
-**v1.5 — the Modern release.** A refreshed glass interface with a light/dark/system theme switch, a command palette (`⌘K` or `/`) and shared theme-aware design tokens built on `light-dark()`. Upstream deadlines and cancellation now use the native `AbortSignal.any` and `AbortSignal.timeout` primitives. See [Connect a brain](#connect-a-brain).
+**v1.6 — the Platform release.** A first-run window tunes Ocean for **iPhone, Android or the web** and applies the matching CSS, touch targets and shortcuts. A reward loop scores every reply and learns from thumbs up/down, corrections and lessons you teach. Subscription plans, a public pricing page and a waitlist are in place for launch. See [Platforms and optimisation](#platforms-and-optimisation), [Rewards and teaching](#rewards-and-teaching) and [Plans and subscriptions](#plans-and-subscriptions).
 
 A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music, the live web and code: one key you own, streaming, tools, vision, structured output, embeddings and a console of your own.
 
@@ -15,6 +15,47 @@ The API runs on Node 22 with **zero npm dependencies**. It listens on port 3000,
 - **Gemini 4 Carbon / Neon / Hydrogen** through your own Google AI Studio key (native API, full thinking controls).
 - **The local Superbot relay** at `127.0.0.1:18797` when one is present, with no key needed.
 - **OpenAI, OpenRouter or Groq** if you add those keys.
+
+## Platforms and optimisation
+
+The first time you sign in, Ocean asks whether you are on an **iPhone**, **Android** or the **web** (`#platform-gate`). Picking one stores the choice in `localStorage` (`ocean.platform`) and applies it immediately; reopen the window from the command palette ("Choose your device").
+
+- **iPhone**: safe-area padding around the notch and home indicator, 16 px inputs so Safari never zoom, 44 px touch targets, standalone Home Screen meta and a dark splash.
+- **Android**: install prompt captured from `beforeinstallprompt` and a one-tap Install button, Material touch feedback, the same touch sizing.
+- **Web**: wide desktop layout, `Ctrl/Cmd+K` command palette, `?` shortcut sheet, `Alt+1…7` view jumps, drag-and-drop and paste into the composer, idle prefetch of Talk, Muse, Studio and Pricing.
+
+Both directions are cheap: edit `PLATFORM_META` in `public/app.js` to change the checklists, and `public/ocean.css` (`iPhone & mobile pass`) for the styles. HTML responses carry `Link: </ocean.css>; rel=preload; as=style` and unversioned static files use `stale-while-revalidate`; versioned assets stay immutable for a year.
+
+## Rewards and teaching
+
+Every completed reply gets a deterministic **automatic reward** in `[-1, 1]` from `scoreReply()`: complete answers, structure for list questions and numbers for arithmetic score up; refusal boilerplate, unclosed code fences and mid-sentence cut-offs score down. A person then rate the reply:
+
+- `POST /v1/feedback` with `{request_id, rating}` (`up`/`down`, `+1`/`-1` or 2–5 stars). `request_id` is the `x-request-id` response header. The combined reward is `0.35 × auto + 0.65 × human`.
+- A negative rating plus `correction` or `note` automatically becomes a **lesson**.
+- `POST /v1/teach` with `{instruction, kind}` (`preference`, `style`, `correction`, `fact`, `avoid`). `GET /v1/teaching` lists them; `DELETE /v1/teaching/:id` removes one.
+- `GET /v1/rewards` returns statistics, the compiled policy and the recent score log. `POST /v1/rewards/train` (admin) writes a snapshot to `data/reward-policy.json`.
+
+The compiled policy — every lesson plus the five highest-reward prompt/answer examples — is appended to the system message on future chats (`withRewardPolicy`), so the next reply follows what earned reward. Data lives in `data/rewards.ndjson` and `data/teaching.json`. In the console, open **Train** to see the score, teach lessons and review recent scores; the Playground and Talk both show thumbs up/down under each reply.
+
+## Plans and subscriptions
+
+`src/plans.mjs` defines three plans and what a key on each may do:
+
+| Plan | Price | Rate | Daily | Models |
+|---|---|---|---|---|
+| Free | $0 | 20/min | 50 requests, 100K tokens | `ocean-hydrogen`, `ocean-flash` |
+| Plus | $9/mo | 120/min | 500 requests, 2M tokens | every Ocean chat model |
+| Pro | $29/mo | 240/min | 2,500 requests, 10M tokens | everything (`"*"`) |
+
+- Create a key on a plan: **Access → Create access → Plan**, or `POST /admin/keys` with `{"plan": "plus"}`. The plan's limits and model allowlist are copied onto the key; change it later with `PATCH /admin/keys/:id` `{"plan": "pro"}`.
+- `GET /v1/plans` is public. `GET /pricing` serves the public pricing page with a waitlist form (`POST /v1/waitlist`, stored in `data/waitlist.ndjson`).
+- Billing switches on without code changes: set `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PLUS` and `STRIPE_PRICE_PRO` (Stripe subscription price ids). `POST /v1/checkout` `{"plan": "plus"}` then returns a Stripe Checkout URL; without those variables it answers `configured: false` and the page collects waitlist emails. Prices can be overridden with `OCEAN_PRICE_PLUS` and `OCEAN_PRICE_PRO`.
+
+## More models, and your own brain key
+
+A **brain key** is the provider key Ocean thinks with (Google Gemini by default). Create or rotate it in **Settings → Brain**, or `POST /admin/brain` with `{"apiKey": "..."}`. To use a self-hosted Qwen model through Ollama, set the Brain base URL to `http://<host>:11434/v1`, the model to `qwen4:35b-a3b-q4_K_M` (or `qwen3:8b` on a small GPU) and any key value such as `ollama`.
+
+An **Ocean API key** is what your apps call; mint one in **Access → New key** (or `POST /admin/keys`). Every provider key you add in **Settings → Providers** (OpenAI, OpenRouter, Groq, DeepSeek, xAI, Mistral, Together, Fireworks, Cerebras) fills `/v1/models` with that provider's whole catalogue and makes its model ids callable. OpenRouter alone carries hundreds of models; address any model as `provider/model` (for example `deepseek/deepseek-chat`) to pin it to a provider.
 
 ## Quickstart
 

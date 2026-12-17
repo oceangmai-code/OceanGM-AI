@@ -493,3 +493,22 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 .icon-btn { text-decoration: none; }
 
+
+/* reply feedback */
+.turn-feedback { display: flex; gap: 6px; margin: 6px 0 0 2px; }
+.fb-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fb-btn svg { width: 18px; height: 18px; }
+.fb-btn.active[aria-label="Good reply"] { color: #1f9d45; border-color: color-mix(in srgb, #34c759 55%, transparent); background: color-mix(in srgb, #34c759 14%, transparent); }
+.fb-btn.active[aria-label="Bad reply"] { color: #ff453a; border-color: color-mix(in srgb, #ff453a 55%, transparent); background: color-mix(in srgb, #ff453a 12%, transparent); }

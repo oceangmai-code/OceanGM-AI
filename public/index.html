@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F2F2F7">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
@@ -17,16 +17,78 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Ocean">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="apple-touch-fullscreen" content="yes">
   <title>OCEAN AI</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <script src="/theme.js?v=20261217a"></script>
-  <link rel="stylesheet" href="/styles.css?v=20261217a">
-  <link rel="stylesheet" href="/ocean.css?v=20261217a">
+  <script src="/theme.js?v=20261217b"></script>
+  <link rel="stylesheet" href="/styles.css?v=20261217b">
+  <link rel="stylesheet" href="/ocean.css?v=20261217b">
+  <link rel="modulepreload" href="/app.js?v=20261217b">
 </head>
 <body>
   <a class="skip-link" href="#view">Skip to content</a>
+
+  <div id="platform-gate" class="platform-gate" hidden>
+    <div class="platform-sheet" role="dialog" aria-modal="true" aria-labelledby="platform-title">
+      <header class="platform-head">
+        <div class="brand-lockup">
+          <span class="brand-mark">
+            <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+          </span>
+          <span class="brand-word">OCEAN <em>AI</em></span>
+        </div>
+        <span class="platform-step" id="platform-step">Step 1 of 2</span>
+      </header>
+      <div id="platform-choose" class="platform-stage">
+        <h1 id="platform-title">Where are you using Ocean?</h1>
+        <p class="platform-lede">Pick your device. Ocean tunes her layout, gestures, install steps and shortcuts for it, then optimises what she loads. You can change this any time.</p>
+        <div class="platform-grid">
+          <button type="button" class="platform-card" data-platform-choice="ios">
+            <span class="platform-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M10.5 5h3"/><path d="M11 18.5h2"/></svg>
+            </span>
+            <span class="platform-name">iPhone</span>
+            <span class="platform-copy">Home Screen app, thumb-first layout, voice in one tap, safe areas clear of the notch and dock.</span>
+            <span class="platform-chip" data-detect-chip="ios" hidden>Recommended for this device</span>
+            <span class="platform-cue">Optimise for iPhone</span>
+          </button>
+          <button type="button" class="platform-card" data-platform-choice="android">
+            <span class="platform-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="3"/><path d="M8.5 6.5l-1-1.5M15.5 6.5l1-1.5"/><circle cx="10" cy="8" r=".6" fill="currentColor"/><circle cx="14" cy="8" r=".6" fill="currentColor"/><path d="M9.5 17.5h5"/></svg>
+            </span>
+            <span class="platform-name">Android</span>
+            <span class="platform-copy">One-tap install prompt, share sheet into Ocean, Material-style ripples and touch targets sized for your thumb.</span>
+            <span class="platform-chip" data-detect-chip="android" hidden>Recommended for this device</span>
+            <span class="platform-cue">Optimise for Android</span>
+          </button>
+          <button type="button" class="platform-card" data-platform-choice="web">
+            <span class="platform-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 20.5h8"/><path d="M12 17v3.5"/></svg>
+            </span>
+            <span class="platform-name">Web</span>
+            <span class="platform-copy">Wide desktop layout, keyboard shortcuts, command palette and drag-and-drop files straight into the chat.</span>
+            <span class="platform-chip" data-detect-chip="web" hidden>Recommended for this device</span>
+            <span class="platform-cue">Optimise for the web</span>
+          </button>
+        </div>
+        <p class="platform-foot">Detected on this device: <strong id="platform-detected">web</strong> · <a href="/pricing">Plans and pricing</a></p>
+      </div>
+      <div id="platform-optimize" class="platform-stage" hidden>
+        <h1 id="platform-optimize-title">Optimising for iPhone</h1>
+        <p class="platform-lede" id="platform-optimize-lede"></p>
+        <ul class="platform-checks" id="platform-checks"></ul>
+        <div class="platform-next" id="platform-next"></div>
+        <div class="platform-actions">
+          <button type="button" class="btn ghost" id="platform-back">Choose another</button>
+          <button type="button" class="btn primary" id="platform-continue">Start using Ocean</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="boot" class="boot">
     <div class="boot-mark">
@@ -60,6 +122,7 @@
         </form>
         <div class="login-foot">
           <span id="login-status" class="status-line"><span class="dot wait"></span>Checking the endpoint…</span>
+          <a href="/pricing">Plans &amp; pricing</a>
           <a href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI</a>
         </div>
       </div>
@@ -125,6 +188,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16.5l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg>
           <span>Create</span>
         </button>
+        <button class="nav-item" data-view="train">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l2.3 5.2 5.2 2.3-5.2 2.3L12 18.5l-2.3-5.2L4.5 11l5.2-2.3z"/><path d="M19 17l.7 1.8 1.8.7-1.8.7L19 22l-.7-1.8-1.8-.7 1.8-.7z"/></svg>
+          <span>Train</span>
+        </button>
         <button class="nav-item" data-view="data">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h8"/><circle cx="18" cy="18" r="2.4"/></svg>
           <span>Data</span>
@@ -149,7 +216,7 @@
       <div class="rail-foot">
         <div class="rail-status"><span class="dot" id="rail-dot"></span><span id="rail-status-text">Checking…</span></div>
         <div class="rail-key" id="rail-key"></div>
-        <div class="rail-owner">Owned by <strong>a.p (Ash)</strong> · <a href="mailto:OceanGMAI@oceangm.shop" title="oceangm.shop">OceanGMAI</a></div>
+        <div class="rail-owner">Owned by <strong>a.p (Ash)</strong> · <a href="/pricing">Pricing</a> · <a href="mailto:OceanGMAI@oceangm.shop" title="oceangm.shop">OceanGMAI</a></div>
         <button class="nav-item ghost" id="logout">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>
           <span>Sign out</span>
@@ -194,6 +261,7 @@
       <a href="/muse" class="tab-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-4 3v-3H4z"/><path d="M8 9h8M8 12h5"/></svg><span>Muse</span></a>
       <a href="/studio" class="tab-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg><span>Studio</span></a>
       <button data-view="create" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16.5l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/></svg><span>Create</span></button>
+      <button data-view="train" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l2.3 5.2 5.2 2.3-5.2 2.3L12 18.5l-2.3-5.2L4.5 11l5.2-2.3z"/></svg><span>Train</span></button>
       <button data-view="data" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h8"/><circle cx="18" cy="18" r="2.4"/></svg><span>Data</span></button>
       <button data-view="keys" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/></svg><span>Access</span></button>
       <button data-view="docs" class="tab-item" data-secondary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/></svg><span>Docs</span></button>
@@ -246,6 +314,6 @@
 
   <div id="toast" class="toast" role="status"></div>
 
-  <script type="module" src="/app.js?v=20261217a"></script>
+  <script type="module" src="/app.js?v=20261217b"></script>
 </body>
 </html>
