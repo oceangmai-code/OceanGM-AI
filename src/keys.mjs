@@ -26,17 +26,32 @@ export class KeyStore {
     await this.store.load();
     if (!Array.isArray(this.store.data.keys)) this.store.data.keys = [];
     this._rebuild();
-    if (!this.store.data.keys.some((k) => !k.revokedAt)) {
-      const preset = String(process.env.OCEAN_ADMIN_KEY || "").trim();
+    const active = this.store.data.keys.filter((k) => !k.revokedAt);
+    const preset = String(process.env.OCEAN_ADMIN_KEY || "").trim();
+    const presetUsable = preset.length >= 16;
+    if (!active.length) {
       const { plaintext, record } = this.create({
         name: "Owner",
         role: "admin",
         limits: { ...DEFAULT_LIMITS, rpm: 240 },
-        plaintext: preset.length >= 16 ? preset : undefined,
+        plaintext: presetUsable ? preset : undefined,
       });
       fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(path.join(this.dataDir, "ADMIN_KEY.txt"), plaintext + "\n", { mode: 0o600 });
       log("info", "first admin key created", { file: path.join(this.dataDir, "ADMIN_KEY.txt"), prefix: record.prefix });
+    } else if (presetUsable && !active.some((k) => k.hash === sha256(preset))) {
+      // The disk already holds a key (for example the one generated on first boot),
+      // but OCEAN_ADMIN_KEY names a different owner key. Mint it so a redeploy with
+      // the env var set always lets that key in, instead of silently ignoring it.
+      const { record } = this.create({
+        name: "Owner",
+        role: "admin",
+        limits: { ...DEFAULT_LIMITS, rpm: 240 },
+        plaintext: preset,
+      });
+      fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(this.dataDir, "ADMIN_KEY.txt"), preset + "\n", { mode: 0o600 });
+      log("info", "owner key synced from OCEAN_ADMIN_KEY", { prefix: record.prefix });
     }
     await this.store.flush();
     return this;

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createApp } from "../src/app.mjs";
+import { KeyStore } from "../src/keys.mjs";
 import { loadConfig, brainReady } from "../src/config.mjs";
 import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
 import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
@@ -1862,6 +1863,37 @@ describe("OCEAN AI", () => {
         else process.env.OCEAN_BRAIN_BASE_URL = previousBase;
         if (previousModel === undefined) delete process.env.OCEAN_BRAIN_MODEL;
         else process.env.OCEAN_BRAIN_MODEL = previousModel;
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("OCEAN_ADMIN_KEY is used on first boot and synced when the disk already holds another key", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-admin-env-"));
+      const previous = process.env.OCEAN_ADMIN_KEY;
+      const keyFile = path.join(dir, "keys.json");
+      const preset = "fr_live_test_owner_key_1234567890";
+      try {
+        delete process.env.OCEAN_ADMIN_KEY;
+        let store = await new KeyStore(keyFile, { dataDir: dir }).init();
+        const generated = fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim();
+        assert.equal(store.verify(generated).ok, true);
+        assert.equal(store.verify(preset).ok, false);
+        await store.close();
+
+        process.env.OCEAN_ADMIN_KEY = preset;
+        store = await new KeyStore(keyFile, { dataDir: dir }).init();
+        assert.equal(store.verify(preset).ok, true);
+        assert.equal(fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim(), preset);
+        const count = store.list().length;
+        await store.close();
+
+        store = await new KeyStore(keyFile, { dataDir: dir }).init();
+        assert.equal(store.verify(preset).ok, true);
+        assert.equal(store.list().length, count, "restart must not mint a duplicate owner key");
+        await store.close();
+      } finally {
+        if (previous === undefined) delete process.env.OCEAN_ADMIN_KEY;
+        else process.env.OCEAN_ADMIN_KEY = previous;
         await fsp.rm(dir, { recursive: true, force: true });
       }
     });
