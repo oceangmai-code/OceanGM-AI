@@ -1,4 +1,5 @@
 import { fetchPublicUrl } from "./safe-fetch.mjs";
+import { timeoutSignal } from "./util.mjs";
 
 /**
  * OCEAN's window on the web.
@@ -135,28 +136,22 @@ export function parseDuckDuckGoLite(html, limit) {
 }
 
 async function fetchText(url, { timeoutMs = 12000, maxBytes = MAX_SEARCH_BYTES, headers = {} } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      redirect: "follow",
-      headers: {
-        "user-agent": UA,
-        "accept-language": "en-GB,en;q=0.9",
-        accept: "text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.5",
-        ...headers,
-      },
-    });
-    if (!response.ok) throw new Error("HTTP " + response.status);
-    const declared = Number(response.headers.get("content-length") || 0);
-    if (declared > maxBytes) throw new Error("response too large");
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > maxBytes) throw new Error("response too large");
-    return { text: buffer.toString("utf8"), finalUrl: response.url, contentType: response.headers.get("content-type") || "" };
-  } finally {
-    clearTimeout(timer);
-  }
+  const response = await fetch(url, {
+    signal: timeoutSignal(null, timeoutMs),
+    redirect: "follow",
+    headers: {
+      "user-agent": UA,
+      "accept-language": "en-GB,en;q=0.9",
+      accept: "text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.5",
+      ...headers,
+    },
+  });
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const declared = Number(response.headers.get("content-length") || 0);
+  if (declared > maxBytes) throw new Error("response too large");
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length > maxBytes) throw new Error("response too large");
+  return { text: buffer.toString("utf8"), finalUrl: response.url, contentType: response.headers.get("content-type") || "" };
 }
 
 async function googleNewsSearch(query, limit) {

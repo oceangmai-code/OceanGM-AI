@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.4.0";
+export const VERSION = "1.5.0";
 
 export const ALIASES = {
   ocean: {

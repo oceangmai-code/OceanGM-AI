@@ -7,7 +7,11 @@ import path from "node:path";
 
 const config = loadConfig();
 const app = await createApp(config);
-const port = Number(process.env.PORT || 3000);
+const port = Number.parseInt(process.env.PORT || "3000", 10);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  console.error("PORT must be an integer between 1 and 65535.");
+  process.exit(1);
+}
 const host = process.env.HOST || "0.0.0.0";
 
 const server = http.createServer((req, res) => {
@@ -59,7 +63,10 @@ async function shutdown(signal) {
     await app.close().catch(() => {});
     process.exit(0);
   });
-  setTimeout(() => process.exit(0), 5000).unref();
+  setTimeout(() => {
+    server.closeAllConnections?.();
+    process.exit(0);
+  }, 5000).unref();
 }
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));

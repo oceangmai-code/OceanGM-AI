@@ -1,7 +1,7 @@
 /* Ocean AI app shell. Bump the version when the shell changes. */
-const CACHE = "ocean-shell-v21";
+const CACHE = "ocean-shell-v22";
 const SHELL = [
-  "/", "/styles.css", "/ocean.css", "/app.js",
+  "/", "/theme.js", "/styles.css", "/ocean.css", "/app.js",
   "/talk", "/talk.css", "/talk.js",
   "/muse", "/muse.css", "/muse.js", "/muse.webmanifest",
   "/studio", "/studio.css", "/studio.js",
@@ -18,11 +18,14 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    if (self.registration.navigationPreload?.enable) {
+      await self.registration.navigationPreload.enable().catch(() => {});
+    }
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener("fetch", (event) => {
@@ -33,23 +36,25 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/v1/") || url.pathname.startsWith("/admin/") || url.pathname.startsWith("/public/")) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request).then((response) => {
+    event.respondWith((async () => {
+      try {
+        const preloaded = await event.preloadResponse;
+        const response = preloaded || await fetch(request);
         if (response.ok) {
           const copy = response.clone();
           const cacheKey = new Request(url.origin + url.pathname);
           caches.open(CACHE).then((cache) => cache.put(cacheKey, copy)).catch(() => {});
         }
         return response;
-      }).catch(async () => {
+      } catch {
         const cached = await caches.match(request, { ignoreSearch: true });
         if (cached) return cached;
         if (url.pathname.startsWith("/muse")) return caches.match("/muse");
         if (url.pathname.startsWith("/talk")) return caches.match("/talk");
         if (url.pathname.startsWith("/install")) return caches.match("/install.html");
         return caches.match("/");
-      })
-    );
+      }
+    })());
     return;
   }
 

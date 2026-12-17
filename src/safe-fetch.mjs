@@ -1,5 +1,6 @@
 import dns from "node:dns/promises";
 import net from "node:net";
+import { isAbortError, timeoutSignal } from "./util.mjs";
 
 /**
  * A public-URL fetch for anything a caller supplies. It only speaks http(s),
@@ -81,11 +82,11 @@ export async function assertPublicUrl(value, { protocols = ["https:"] } = {}) {
 export async function fetchPublicUrl(value, { maxBytes = DEFAULT_MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS, headers = {}, protocols } = {}) {
   const parsed = await assertPublicUrl(value, { protocols });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
+  const requestSignal = timeoutSignal(controller.signal, timeoutMs);
   try {
     const response = await fetch(parsed, {
       redirect: "follow",
-      signal: controller.signal,
+      signal: requestSignal,
       headers: {
         accept: "image/*,application/pdf,text/plain,*/*;q=0.6",
         "user-agent": "OceanAI/1.0 (+https://ocean.ai)",
@@ -126,9 +127,7 @@ export async function fetchPublicUrl(value, { maxBytes = DEFAULT_MAX_BYTES, time
       url: response.url || parsed.toString(),
     };
   } catch (error) {
-    if (error?.name === "AbortError") throw new Error("That URL took too long to answer.");
+    if (isAbortError(error)) throw new Error("That URL took too long to answer.");
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
 }

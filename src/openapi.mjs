@@ -1,10 +1,12 @@
+import { VERSION } from "./config.mjs";
+
 export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
   const modelRef = { $ref: "#/components/schemas/Model" };
   return {
     openapi: "3.1.0",
     info: {
       title: "OCEAN AI",
-      version: "1.0.0",
+      version: VERSION,
       description:
         "Your own Gemini 4-class model endpoint: OpenAI-compatible chat completions with streaming, tool calls, vision, structured output, media generation and native Gemini reasoning controls. Built and owned by a.p (Ash).",
       contact: { name: "a.p (Ash)", url: "https://oceangm.shop", email: "OceanGMAI@oceangm.shop" },

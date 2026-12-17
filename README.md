@@ -1,6 +1,6 @@
 # OCEAN AI
 
-**v1.4 — the Brain release.** One key now powers the whole deployment: paste it in **Settings → Brain**, or set `OCEAN_BRAIN_KEY` on the host. Point it at Google Gemini or at any OpenAI-compatible endpoint, and Ocean, Ocean Pro and Ocean Fast use it first. See [Connect a brain](#connect-a-brain).
+**v1.5 — the Modern release.** A refreshed glass interface with a light/dark/system theme switch, a command palette (`⌘K` or `/`) and shared theme-aware design tokens built on `light-dark()`. Upstream deadlines and cancellation now use the native `AbortSignal.any` and `AbortSignal.timeout` primitives. See [Connect a brain](#connect-a-brain).
 
 A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music, the live web and code: one key you own, streaming, tools, vision, structured output, embeddings and a console of your own.
 
@@ -442,7 +442,7 @@ Every key row has a **Link** button that issues a session link at that key's lev
 
 ## Console
 
-The console at `/` holds Overview, Playground, Create, Studio, Docs, Access, Data and Settings. Playground streams with a request/response inspector. Create makes images, video, speech, music and documents. Docs carries copyable curl for every endpoint. The console follows the system light/dark theme, traps focus in dialogs and keeps 48 px touch targets.
+The console at `/` holds Overview, Playground, Create, Studio, Docs, Access, Data and Settings. Playground streams with a request/response inspector. Create makes images, video, speech, music and documents. Docs carries copyable curl for every endpoint. The console follows the system light/dark theme, or you can switch it with the theme button or the `⌘K` command palette (which also jumps between pages and copies the base URL). It traps focus in dialogs and keeps 48 px touch targets.
 
 ## Run it publicly
 

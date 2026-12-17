@@ -2,8 +2,6 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { acceptedEncoding, compressed, isCompressible } from "./compress.mjs";
 
-export const VERSION = "1.2.0";
-
 export class HttpError extends Error {
   constructor(status, message, { type = "invalid_request_error", code = null, param = null, expose = true } = {}) {
     super(message);
@@ -30,6 +28,19 @@ export function clamp(n, lo, hi) {
 
 export function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Combine an optional caller signal with a timeout without manual timers.
+ * Node 22 ships AbortSignal.timeout and AbortSignal.any natively.
+ */
+export function timeoutSignal(parent, timeoutMs) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return parent ? AbortSignal.any([parent, timeout]) : timeout;
+}
+
+export function isAbortError(error) {
+  return error?.name === "AbortError" || error?.name === "TimeoutError";
 }
 
 export function sha256(value) {

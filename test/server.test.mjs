@@ -13,6 +13,7 @@ import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../sr
 import { unzip } from "../src/documents.mjs";
 import { ffmpegAvailable } from "../src/motion.mjs";
 import { htmlToText, parseDuckDuckGoLite } from "../src/web.mjs";
+import { isAbortError, timeoutSignal } from "../src/util.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -1515,6 +1516,14 @@ describe("OCEAN AI", () => {
     assert.match(payload.openapi, /^3\./);
   });
 
+  test("the OpenAPI version tracks the running build", async () => {
+    const [spec, health] = await Promise.all([call("/openapi.json"), call("/healthz")]);
+    const pkg = JSON.parse(await fsp.readFile(path.join(process.cwd(), "package.json"), "utf8"));
+    assert.equal(spec.payload.info.version, health.payload.version);
+    assert.equal(pkg.version, health.payload.version);
+    assert.equal(health.response.headers.get("x-ocean-version"), health.payload.version);
+  });
+
   test("public links use oceangm.shop, not the preview host", async () => {
     const preview = await call("/openapi.json", {
       headers: { "x-forwarded-host": "marilyn-acceptance-divisions-cinema.trycloudflare.com", "x-forwarded-proto": "https" },
@@ -1624,6 +1633,56 @@ describe("OCEAN AI", () => {
     }
   });
 
+
+  test("every page loads the shared theme engine and offers a theme control", async () => {
+    const base = "http://127.0.0.1:" + app._port;
+    for (const pathname of ["/", "/talk", "/muse", "/studio", "/install"]) {
+      const html = await fetch(base + pathname).then((response) => response.text());
+      assert.match(html, /<script src="\/theme\.js\?v=[^"]+"><\/script>/, pathname + " theme script");
+      assert.match(html, /data-theme-toggle/, pathname + " theme control");
+    }
+    const response = await fetch(base + "/theme.js");
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /javascript/);
+    const source = await response.text();
+    assert.match(source, /window\.OceanTheme/);
+    assert.match(source, /dataset\.effectiveTheme/);
+    assert.match(source, /localStorage/);
+  });
+
+  test("the console ships a command palette and theme-aware modern styles", async () => {
+    const base = "http://127.0.0.1:" + app._port;
+    const html = await fetch(base + "/").then((response) => response.text());
+    assert.match(html, /id="cmdk-open"/);
+    assert.match(html, /id="cmdk"/);
+    assert.match(html, /id="cmdk-input"/);
+    const script = await fetch(base + "/app.js").then((response) => response.text());
+    assert.match(script, /function openCommandPalette/);
+    assert.match(script, /OceanTheme\?\.toggle/);
+    assert.match(script, /function revealView/);
+    const css = await fetch(base + "/ocean.css").then((response) => response.text());
+    assert.match(css, /light-dark\(/);
+    assert.match(css, /:root\[data-theme="dark"\]/);
+    assert.match(css, /\.cmdk-panel/);
+    assert.match(css, /@view-transition/);
+    assert.match(css, /dataset\.effectiveTheme|data-effective-theme/);
+  });
+
+  test("timeoutSignal combines a parent abort with its own deadline", async () => {
+    const parent = new AbortController();
+    const combined = timeoutSignal(parent.signal, 5000);
+    assert.equal(combined.aborted, false);
+    const reason = new Error("caller cancelled");
+    parent.abort(reason);
+    assert.equal(combined.aborted, true);
+    assert.equal(combined.reason, reason);
+
+    const timed = timeoutSignal(null, 5);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(timed.aborted, true);
+    assert.equal(isAbortError(timed.reason), true);
+    assert.equal(isAbortError(new Error("other")), false);
+  });
 
   test("the Studio page is served with its own script and styles", async () => {
     const base = "http://127.0.0.1:" + app._port;

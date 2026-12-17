@@ -19,7 +19,7 @@ from any GitHub, GitLab or Bitbucket repo:
 ```bash
 git init
 git add .
-git commit -m "Ocean AI 1.4"
+git commit -m "Ocean AI 1.5"
 git branch -M main
 git remote add origin https://github.com/<you>/ocean-ai.git
 git push -u origin main
@@ -196,7 +196,7 @@ Check the new build:
 
 ```bash
 curl https://oceangm.shop/healthz
-# {"ok":true,"name":"OCEAN AI","version":"1.4.0",...}
+# {"ok":true,"name":"OCEAN AI","version":"1.5.0",...}
 ```
 
 Then open the console, **Settings → Brain → Test brain**, and send one chat

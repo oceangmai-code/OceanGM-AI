@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { parseSse } from "../util.mjs";
+import { isAbortError, parseSse, timeoutSignal } from "../util.mjs";
 import { buildGeminiRequest, estimateRequestTokens, geminiChunkToOpenAI, geminiToOpenAI, mapUsage } from "../translate.mjs";
 import { UpstreamError, friendlyStatus, isRetryableStatus } from "./errors.mjs";
 
@@ -18,10 +18,6 @@ export class GeminiProvider {
   }
 
   async request(pathname, { method = "POST", body = null, signal = null, timeoutMs = this.timeoutMs } = {}) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error("upstream timeout")), timeoutMs);
-    const onAbort = () => controller.abort(signal?.reason);
-    if (signal) signal.addEventListener("abort", onAbort, { once: true });
     try {
       const response = await fetch(this.baseUrl + pathname, {
         method,
@@ -30,7 +26,7 @@ export class GeminiProvider {
           "x-goog-api-key": this.apiKey,
         },
         body: body == null ? undefined : JSON.stringify(body),
-        signal: controller.signal,
+        signal: timeoutSignal(signal, timeoutMs),
       });
       if (!response.ok) {
         const text = await response.text().catch(() => "");
@@ -39,7 +35,7 @@ export class GeminiProvider {
       return response;
     } catch (error) {
       if (error instanceof UpstreamError) throw error;
-      if (error?.name === "AbortError") {
+      if (isAbortError(error)) {
         throw new UpstreamError("Gemini took too long to answer.", {
           status: 504, code: "upstream_timeout", retryable: true, provider: this.id,
         });
@@ -47,9 +43,6 @@ export class GeminiProvider {
       throw new UpstreamError(error?.message || "Could not reach Gemini.", {
         status: 502, code: "upstream_unreachable", retryable: true, provider: this.id,
       });
-    } finally {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener("abort", onAbort);
     }
   }
 

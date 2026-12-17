@@ -134,12 +134,23 @@ function wireGlobal() {
   });
   $("#modal-close")?.addEventListener("click", closeModal);
   $$("#modal [data-close]").forEach((element) => element.addEventListener("click", closeModal));
+  $("#cmdk-open")?.addEventListener("click", openCommandPalette);
+  $("#cmdk-input")?.addEventListener("input", (event) => renderCommandPalette(event.target.value));
+  $("#cmdk")?.addEventListener("keydown", handleCommandKeydown);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !$("#modal").hidden) closeModal();
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
-      setView("playground");
-      setTimeout(() => $("#chat-input")?.focus(), 40);
+      openCommandPalette();
+      return;
+    }
+    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const target = event.target;
+      const typing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+      if (!typing && $("#cmdk")?.hidden) {
+        event.preventDefault();
+        openCommandPalette();
+      }
     }
   });
   document.addEventListener("click", (event) => {
@@ -302,6 +313,19 @@ function setView(view, { skipHash = false } = {}) {
   if (view === "docs") renderDocs();
   if (view === "settings") renderSettingsView();
   container.scrollTop = 0;
+  revealView(container);
+}
+
+function revealView(container) {
+  if (typeof container.animate !== "function") return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  container.animate(
+    [
+      { opacity: 0, transform: "translateY(7px)" },
+      { opacity: 1, transform: "translateY(0)" },
+    ],
+    { duration: 240, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" }
+  );
 }
 
 // ---------------- overview ----------------
@@ -2587,7 +2611,13 @@ function trapOverlayFocus(event) {
 }
 function overlayBackdropClose(event) {
   const target = event.target;
-  if (target.classList.contains("modal-backdrop") || target.classList.contains("sheet-backdrop") || target.hasAttribute("data-more-close") || target.hasAttribute("data-close")) {
+  if (
+    target.classList.contains("modal-backdrop") ||
+    target.classList.contains("sheet-backdrop") ||
+    target.classList.contains("cmdk-backdrop") ||
+    target.hasAttribute("data-more-close") ||
+    target.hasAttribute("data-close")
+  ) {
     closeOverlay(event.currentTarget);
   }
 }
@@ -2601,6 +2631,170 @@ function openModal(title, html) {
 function closeModal() {
   closeOverlay($("#modal"));
 }
+
+// ---------------- command palette ----------------
+
+const commandState = { items: [], active: 0 };
+
+function commandIcon(selector) {
+  const svg = $(selector);
+  return svg ? svg.outerHTML : "";
+}
+
+function commandCatalog() {
+  const views = VIEWS_BY_LEVEL[state.viewAs] || VIEWS_BY_LEVEL.member;
+  const hints = {
+    overview: "Home and live status",
+    playground: "Chat and inspect requests",
+    create: "Images, video, voice, music and files",
+    data: "Contract checks and request log",
+    docs: "API reference and examples",
+    keys: "Admin, member and data tester keys",
+    settings: "Brain, providers and limits",
+  };
+  const items = views.map((view) => ({
+    group: "Go to",
+    label: TITLES[view][0],
+    hint: hints[view] || TITLES[view][1],
+    icon: commandIcon(`#rail-nav [data-view="${view}"] svg`),
+    run: () => setView(view),
+  }));
+  const links = [
+    ["/talk", "Talk", "Voice conversation", "a[href='/talk']"],
+    ["/muse", "Muse", "Phone agent", "a[href='/muse']"],
+    ["/studio", "Studio", "Music, web and code", "a[href='/studio']"],
+    ["/install.html", "Install app", "Add Ocean to your device", "a[href='/install.html']"],
+  ];
+  for (const [href, label, hint, selector] of links) {
+    items.push({
+      group: "Open",
+      label,
+      hint,
+      icon: commandIcon(`#rail-nav ${selector} svg`),
+      run: () => { window.location.href = href; },
+    });
+  }
+  items.push({
+    group: "Actions",
+    label: "Copy API base URL",
+    hint: PUBLIC_ORIGIN + "/v1",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+    run: () => { copyText(PUBLIC_ORIGIN + "/v1"); toast("Base URL copied"); },
+  });
+  items.push({
+    group: "Actions",
+    label: "Switch light / dark",
+    hint: "Theme",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.3 4.3l1.4 1.4M18.3 18.3l1.4 1.4M2.5 12h2M19.5 12h2M4.3 19.7l1.4-1.4M18.3 5.7l1.4-1.4"/></svg>',
+    run: () => window.OceanTheme?.toggle(),
+  });
+  items.push({
+    group: "Actions",
+    label: "Follow system theme",
+    hint: "Auto",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    run: () => window.OceanTheme?.set("auto"),
+  });
+  if (views.includes("playground")) {
+    items.push({
+      group: "Actions",
+      label: "Focus the chat box",
+      hint: "Playground",
+      icon: commandIcon("#rail-nav [data-view='playground'] svg"),
+      run: () => { setView("playground"); setTimeout(() => $("#chat-input")?.focus(), 60); },
+    });
+  }
+  return items;
+}
+
+function renderCommandPalette(query = "") {
+  const list = $("#cmdk-list");
+  const input = $("#cmdk-input");
+  if (!list) return;
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const items = commandCatalog().filter((item) => {
+    const haystack = (item.label + " " + item.hint + " " + item.group).toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+  commandState.items = items;
+  commandState.active = 0;
+  list.innerHTML = "";
+  if (!items.length) {
+    list.innerHTML = '<div class="cmdk-empty">No command matches "' + escapeHtml(query.trim()) + '".</div>';
+    input?.removeAttribute("aria-activedescendant");
+    return;
+  }
+  let lastGroup = "";
+  items.forEach((item, index) => {
+    if (item.group !== lastGroup) {
+      const heading = document.createElement("div");
+      heading.className = "cmdk-group";
+      heading.setAttribute("role", "presentation");
+      heading.textContent = item.group;
+      list.appendChild(heading);
+      lastGroup = item.group;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "cmdk-opt-" + index;
+    button.className = "cmdk-item";
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(index === commandState.active));
+    button.innerHTML = (item.icon || "") +
+      '<span class="cmdk-label">' + escapeHtml(item.label) + '</span>' +
+      '<span class="cmdk-item-hint">' + escapeHtml(item.hint) + "</span>";
+    button.addEventListener("mouseenter", () => selectCommand(index));
+    button.addEventListener("click", () => runCommand(index));
+    list.appendChild(button);
+  });
+  updateCommandSelection();
+}
+
+function selectCommand(index) {
+  const items = $$(".cmdk-item", $("#cmdk-list"));
+  if (!items.length) return;
+  commandState.active = (index + items.length) % items.length;
+  updateCommandSelection();
+}
+
+function updateCommandSelection() {
+  const items = $$(".cmdk-item", $("#cmdk-list"));
+  items.forEach((item, index) => item.setAttribute("aria-selected", String(index === commandState.active)));
+  const active = items[commandState.active];
+  if (active) {
+    $("#cmdk-input")?.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function runCommand(index) {
+  const item = commandState.items[index];
+  closeCommandPalette();
+  if (item) setTimeout(() => item.run(), 20);
+}
+
+function openCommandPalette() {
+  const overlay = $("#cmdk");
+  const input = $("#cmdk-input");
+  if (!overlay || !overlay.hidden) return;
+  commandState.active = 0;
+  if (input) input.value = "";
+  renderCommandPalette("");
+  openOverlay(overlay, document.activeElement);
+  requestAnimationFrame(() => input?.focus());
+}
+
+function closeCommandPalette() {
+  const overlay = $("#cmdk");
+  if (overlay && !overlay.hidden) closeOverlay(overlay);
+}
+
+function handleCommandKeydown(event) {
+  if (event.key === "ArrowDown") { event.preventDefault(); selectCommand(commandState.active + 1); }
+  else if (event.key === "ArrowUp") { event.preventDefault(); selectCommand(commandState.active - 1); }
+  else if (event.key === "Enter") { event.preventDefault(); runCommand(commandState.active); }
+}
+
 function buildMoreSheet() {
   const grid = $("#more-grid");
   if (!grid) return;
@@ -2709,12 +2903,16 @@ function truncate(value, length) {
   return text.length > length ? text.slice(0, length - 1) + "…" : text;
 }
 
+const compactFormatter = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const numberFormatter = new Intl.NumberFormat("en");
+const clockFormatter = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+
 function compact(value) {
-  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(Number(value) || 0);
+  return compactFormatter.format(Number(value) || 0);
 }
 
 function num(value) {
-  return new Intl.NumberFormat("en").format(Number(value) || 0);
+  return numberFormatter.format(Number(value) || 0);
 }
 
 function money(value) {
@@ -2724,7 +2922,7 @@ function money(value) {
 
 function clock(iso) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return clockFormatter.format(new Date(iso));
 }
 
 function timeAgo(iso) {
@@ -2736,7 +2934,7 @@ function timeAgo(iso) {
   return Math.round(seconds / 86400) + "d ago";
 }
 
-window.__ocean = { state, authenticate, setView, openMoreSheet, closeMoreSheet };
+window.__ocean = { state, authenticate, setView, openMoreSheet, closeMoreSheet, openCommandPalette, closeCommandPalette };
 
 function providerName(id) {
   return { relay: "Superbot relay", brain: "Ocean Brain", gemini: "Google Gemini", openai: "OpenAI", openrouter: "OpenRouter", groq: "Groq" }[id] || id;

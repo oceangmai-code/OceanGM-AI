@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { UpstreamError, friendlyStatus } from "./providers/errors.mjs";
+import { isAbortError, timeoutSignal } from "./util.mjs";
 
 /**
  * Media generation for OCEAN AI.
@@ -176,21 +177,12 @@ function mediaError(provider, status, text) {
 }
 
 async function postJson(url, { headers, body, signal, timeoutMs }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
-  const onAbort = () => controller.abort(signal?.reason);
-  if (signal) signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    return await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
-  }
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+    signal: timeoutSignal(signal, timeoutMs),
+  });
 }
 
 /* ---------------- Gemini ---------------- */
@@ -205,7 +197,7 @@ async function geminiInteraction(provider, body, { signal, timeoutMs = 300000 } 
       timeoutMs,
     });
   } catch (error) {
-    if (error?.name === "AbortError") throw new UpstreamError("Gemini took too long to finish that generation.", { status: 504, code: "upstream_timeout", provider: "gemini", retryable: true });
+    if (isAbortError(error)) throw new UpstreamError("Gemini took too long to finish that generation.", { status: 504, code: "upstream_timeout", provider: "gemini", retryable: true });
     throw new UpstreamError("Could not reach Gemini: " + (error.message || "network error"), { status: 502, code: "upstream_unreachable", provider: "gemini", retryable: true });
   }
   const text = await response.text();
@@ -227,7 +219,7 @@ async function geminiGenerate(provider, model, body, { signal, timeoutMs = 30000
       timeoutMs,
     });
   } catch (error) {
-    if (error?.name === "AbortError") throw new UpstreamError("Gemini took too long to finish that generation.", { status: 504, code: "upstream_timeout", provider: "gemini", retryable: true });
+    if (isAbortError(error)) throw new UpstreamError("Gemini took too long to finish that generation.", { status: 504, code: "upstream_timeout", provider: "gemini", retryable: true });
     throw new UpstreamError("Could not reach Gemini: " + (error.message || "network error"), { status: 502, code: "upstream_unreachable", provider: "gemini", retryable: true });
   }
   const text = await response.text();
@@ -268,18 +260,9 @@ function blockFromGenerate(payload, type) {
 }
 
 async function download(uri, { signal, timeoutMs = 120000 } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
-  const onAbort = () => controller.abort(signal?.reason);
-  if (signal) signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    const response = await fetch(uri, { signal: controller.signal });
-    if (!response.ok) throw new UpstreamError("Gemini returned a file link that would not download.", { status: 502, code: "media_download_failed", provider: "gemini", retryable: true });
-    return { data: Buffer.from(await response.arrayBuffer()), mime: response.headers.get("content-type") || null };
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
-  }
+  const response = await fetch(uri, { signal: timeoutSignal(signal, timeoutMs) });
+  if (!response.ok) throw new UpstreamError("Gemini returned a file link that would not download.", { status: 502, code: "media_download_failed", provider: "gemini", retryable: true });
+  return { data: Buffer.from(await response.arrayBuffer()), mime: response.headers.get("content-type") || null };
 }
 
 /* ---------------- images ---------------- */
@@ -409,21 +392,15 @@ export async function openaiImage({ provider, model, prompt, size = "1024x1024",
     form.append("prompt", String(prompt));
     form.append("size", size);
     form.append("image", new Blob([images[0].buffer], { type: images[0].mime || "image/png" }), "image.png");
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
-    try {
-      const response = await fetch(provider.baseUrl + "/images/edits", {
-        method: "POST",
-        headers: provider.apiKey ? { authorization: "Bearer " + provider.apiKey } : {},
-        body: form,
-        signal: controller.signal,
-      });
-      const text = await response.text();
-      if (!response.ok) throw mediaError("OpenAI", response.status, text);
-      return openaiImageResult(JSON.parse(text));
-    } finally {
-      clearTimeout(timer);
-    }
+    const response = await fetch(provider.baseUrl + "/images/edits", {
+      method: "POST",
+      headers: provider.apiKey ? { authorization: "Bearer " + provider.apiKey } : {},
+      body: form,
+      signal: timeoutSignal(signal, timeoutMs),
+    });
+    const text = await response.text();
+    if (!response.ok) throw mediaError("OpenAI", response.status, text);
+    return openaiImageResult(JSON.parse(text));
   }
   const response = await postJson(provider.baseUrl + "/images/generations", {
     headers: provider.apiKey ? { authorization: "Bearer " + provider.apiKey } : {},
@@ -539,58 +516,50 @@ export async function pollinationsImage({ prompt, width = 1024, height = 1024, s
         { base: "https://image.pollinations.ai", path: "/prompt/" },
       ];
   const seen = new Set();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
-  const onAbort = () => controller.abort(signal?.reason);
-  if (signal) signal.addEventListener("abort", onAbort, { once: true });
   let lastStatus = 502;
   let lastError = null;
-  try {
-    for (const attempt of attempts) {
-      const url = attempt.base + attempt.path + encoded + query;
-      if (seen.has(url)) continue;
-      seen.add(url);
-      try {
-        const response = await fetch(url, {
-          signal: controller.signal,
-          headers: {
-            "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-            accept: "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
-            ...(token ? { authorization: "Bearer " + String(token).slice(0, 200) } : {}),
-          },
-        });
-        lastStatus = response.status;
-        if (!response.ok) {
-          const detail = await response.text().catch(() => "");
-          let message = detail;
-          try { message = JSON.parse(detail)?.error?.message || detail; } catch {}
-          const retry = /retry after (\d+)s/i.exec(message);
-          lastError = new UpstreamError(
-            "The free image renderer is busy. " +
-              (retry ? "It allows one image every 45 seconds; try again in " + retry[1] + " seconds." : "Try again shortly.") +
-              (token ? "" : " Add a Pollinations token in Settings for unlimited fallback images."),
-            { status: 429, code: "fallback_rate_limited", provider: "pollinations", retryable: true }
-          );
-          if (retry) lastError.retryAfterS = Number(retry[1]);
-          continue;
-        }
-        const buffer = Buffer.from(await response.arrayBuffer());
-        if (!buffer.length) continue;
-        const mime = response.headers.get("content-type") || "image/jpeg";
-        if (fallbackCache.size >= 24) fallbackCache.delete(fallbackCache.keys().next().value);
-        fallbackCache.set(cacheKey, { data: buffer, mime, at: Date.now() });
-        return { data: buffer, mime, usage: null, fallback: true };
-      } catch (error) {
-        if (error?.name === "AbortError") break;
-        lastError = error;
+  const requestSignal = timeoutSignal(signal, timeoutMs);
+  for (const attempt of attempts) {
+    const url = attempt.base + attempt.path + encoded + query;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    try {
+      const response = await fetch(url, {
+        signal: requestSignal,
+        headers: {
+          "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+          accept: "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
+          ...(token ? { authorization: "Bearer " + String(token).slice(0, 200) } : {}),
+        },
+      });
+      lastStatus = response.status;
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        let message = detail;
+        try { message = JSON.parse(detail)?.error?.message || detail; } catch {}
+        const retry = /retry after (\d+)s/i.exec(message);
+        lastError = new UpstreamError(
+          "The free image renderer is busy. " +
+            (retry ? "It allows one image every 45 seconds; try again in " + retry[1] + " seconds." : "Try again shortly.") +
+            (token ? "" : " Add a Pollinations token in Settings for unlimited fallback images."),
+          { status: 429, code: "fallback_rate_limited", provider: "pollinations", retryable: true }
+        );
+        if (retry) lastError.retryAfterS = Number(retry[1]);
+        continue;
       }
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (!buffer.length) continue;
+      const mime = response.headers.get("content-type") || "image/jpeg";
+      if (fallbackCache.size >= 24) fallbackCache.delete(fallbackCache.keys().next().value);
+      fallbackCache.set(cacheKey, { data: buffer, mime, at: Date.now() });
+      return { data: buffer, mime, usage: null, fallback: true };
+    } catch (error) {
+      if (isAbortError(error)) break;
+      lastError = error;
     }
-    if (lastError) throw lastError;
-    throw new UpstreamError("The free image fallback answered " + lastStatus + ".", { status: 502, code: "fallback_failed", provider: "pollinations" });
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
   }
+  if (lastError) throw lastError;
+  throw new UpstreamError("The free image fallback answered " + lastStatus + ".", { status: 502, code: "fallback_failed", provider: "pollinations" });
 }
 
 export function sizeForAspectRatio(aspect) {

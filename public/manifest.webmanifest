@@ -1,6 +1,8 @@
 {
   "name": "Ocean AI",
   "short_name": "Ocean",
+  "lang": "en",
+  "dir": "ltr",
   "description": "Your own AI: talk, chat, create images, video, voice and files. Built and owned by a.p (Ash) at oceangm.shop.",
   "id": "/",
   "start_url": "/",
@@ -11,6 +13,10 @@
     "standalone",
     "minimal-ui"
   ],
+  "launch_handler": {
+    "client_mode": "navigate-existing"
+  },
+  "prefer_related_applications": false,
   "orientation": "any",
   "background_color": "#000000",
   "theme_color": "#000000",

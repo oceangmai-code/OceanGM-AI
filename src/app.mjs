@@ -216,6 +216,9 @@ class App {
     );
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("x-frame-options", "SAMEORIGIN");
+    res.setHeader("x-ocean-version", VERSION);
+    res.setHeader("origin-agent-cluster", "?1");
+    res.setHeader("x-dns-prefetch-control", "off");
     res.setHeader("referrer-policy", "strict-origin-when-cross-origin");
     res.setHeader("permissions-policy", "camera=(self), microphone=(self), geolocation=(self), payment=()");
     res.setHeader("cross-origin-opener-policy", "same-origin");
