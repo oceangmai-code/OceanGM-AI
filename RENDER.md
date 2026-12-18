@@ -196,7 +196,7 @@ Check the new build:
 
 ```bash
 curl https://oceangm.shop/healthz
-# {"ok":true,"name":"OCEAN AI","version":"1.6.0",...}
+# {"ok":true,"name":"OCEAN AI","version":"1.7.0",...}
 ```
 
 Then open the console, **Settings → Brain → Test brain**, and send one chat

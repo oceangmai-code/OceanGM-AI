@@ -12,7 +12,7 @@ export class OpenAIProvider {
   }
 
   get configured() {
-    return Boolean(this.baseUrl) && (Boolean(this.apiKey) || this.id === "relay");
+    return Boolean(this.baseUrl) && Boolean(this.apiKey);
   }
 
   headers(extra = {}) {

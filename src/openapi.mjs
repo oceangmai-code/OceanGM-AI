@@ -762,10 +762,22 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
           responses: { 200: { description: "Statistics and the compiled reward policy." } },
         },
       },
+      "/v1/rewards/dataset": {
+        get: {
+          tags: ["Rewards"],
+          summary: "Export rewarded prompt/reply pairs as fine-tune JSONL",
+          operationId: "rewardDataset",
+          parameters: [
+            { name: "format", in: "query", schema: { type: "string", enum: ["json", "jsonl"] }, description: "jsonl returns application/x-ndjson" },
+            { name: "limit", in: "query", schema: { type: "integer", default: 500, maximum: 5000 } },
+          ],
+          responses: { 200: { description: "OpenAI chat-format training rows, one JSON object per line." } },
+        },
+      },
       "/v1/rewards/train": {
         post: {
           tags: ["Rewards"],
-          summary: "Compile the reward policy from the log (admin)",
+          summary: "Compile the reward policy and training snapshot (admin)",
           operationId: "rewardTrain",
           responses: { 200: { description: "Training summary." }, 403: { $ref: "#/components/responses/Forbidden" } },
         },

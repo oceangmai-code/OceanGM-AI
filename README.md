@@ -1,6 +1,6 @@
 # OCEAN AI
 
-**v1.6 — the Platform release.** A first-run window tunes Ocean for **iPhone, Android or the web** and applies the matching CSS, touch targets and shortcuts. A reward loop scores every reply and learns from thumbs up/down, corrections and lessons you teach. Subscription plans, a public pricing page and a waitlist are in place for launch. See [Platforms and optimisation](#platforms-and-optimisation), [Rewards and teaching](#rewards-and-teaching) and [Plans and subscriptions](#plans-and-subscriptions).
+**v1.7 — the Faster learning release.** Feedback now trains Ocean's reward policy immediately, negative tags become lessons automatically, and the training set exports as fine-tune JSONL. The learned router remembers which provider is fastest and healthiest, streaming replies can come straight from the response cache, and an unconfigured relay is no longer tried before Gemini. See [Rewards and teaching](#rewards-and-teaching), [Speed and routing](#speed-and-routing) and [Platforms and optimisation](#platforms-and-optimisation).
 
 A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music, the live web and code: one key you own, streaming, tools, vision, structured output, embeddings and a console of your own.
 
@@ -31,11 +31,20 @@ Both directions are cheap: edit `PLATFORM_META` in `public/app.js` to change the
 Every completed reply gets a deterministic **automatic reward** in `[-1, 1]` from `scoreReply()`: complete answers, structure for list questions and numbers for arithmetic score up; refusal boilerplate, unclosed code fences and mid-sentence cut-offs score down. A person then rate the reply:
 
 - `POST /v1/feedback` with `{request_id, rating}` (`up`/`down`, `+1`/`-1` or 2–5 stars). `request_id` is the `x-request-id` response header. The combined reward is `0.35 × auto + 0.65 × human`.
-- A negative rating plus `correction` or `note` automatically becomes a **lesson**.
+- A negative rating plus `correction` or `note` automatically becomes a **lesson**. A thumbs down with `tags` and no correction teaches an `avoid` lesson from those tags.
+- Every feedback call refreshes `data/reward-policy.json` immediately, so training does not wait for a manual click.
 - `POST /v1/teach` with `{instruction, kind}` (`preference`, `style`, `correction`, `fact`, `avoid`). `GET /v1/teaching` lists them; `DELETE /v1/teaching/:id` removes one.
-- `GET /v1/rewards` returns statistics, the compiled policy and the recent score log. `POST /v1/rewards/train` (admin) writes a snapshot to `data/reward-policy.json`.
+- `GET /v1/rewards` returns statistics (including average reply latency), the compiled policy, route stats and the recent score log. `POST /v1/rewards/train` (admin) writes a snapshot to `data/reward-policy.json`.
+- `GET /v1/rewards/dataset` returns rewarded prompt/reply pairs as OpenAI-style fine-tuning JSONL (`?format=jsonl` for the raw file). The console's **Train → Export training data** button downloads it.
 
-The compiled policy — every lesson plus the five highest-reward prompt/answer examples — is appended to the system message on future chats (`withRewardPolicy`), so the next reply follows what earned reward. Data lives in `data/rewards.ndjson` and `data/teaching.json`. In the console, open **Train** to see the score, teach lessons and review recent scores; the Playground and Talk both show thumbs up/down under each reply.
+The compiled policy — every lesson plus the five highest-reward prompt/answer examples — is appended to the system message on future chats (`withRewardPolicy`), so the next reply follows what earned reward. Data lives in `data/rewards.ndjson`, `data/teaching.json`, `data/routes.json` and `data/reward-policy.json`. In the console, open **Train** to see reward score, speed, lessons, recent scores and the dataset export.
+
+## Speed and routing
+
+- **Learned routing:** every provider attempt records latency and success in `src/routing.mjs` (`data/routes.json`). When two providers can serve the same model, the faster healthy one is tried first; unknown routes keep the configured order.
+- **No dead hops:** `ocean` no longer sends relay-only model ids to Gemini, and an unconfigured relay (no key) is skipped instead of timing out before the real provider.
+- **Streaming cache:** low-temperature requests from the console, API and Talk can be served from the exact-match cache, including `stream: true`, with `x-ocean-cache: hit` and zero upstream calls. The default ceiling is `temperature <= 0.3` (unset counts as eligible); change it with `OCEAN_CACHE_MAX_TEMPERATURE` or `config.cache.maxTemperature`.
+- **Compact path:** cache keys include `intellect`, `web` and `music`, and common greeting/short prompts still stay in `instant` mode.
 
 ## Plans and subscriptions
 

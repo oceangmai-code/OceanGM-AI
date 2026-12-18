@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.6.0";
+export const VERSION = "1.7.0";
 
 export const ALIASES = {
   ocean: {
@@ -156,7 +156,7 @@ const DEFAULT_CONFIG = {
   version: 1,
   defaultModel: "ocean",
   fallbacks: ["ocean-flash"],
-  cache: { enabled: true, ttlSeconds: 300, maxEntries: 200 },
+  cache: { enabled: true, ttlSeconds: 300, maxEntries: 200, maxTemperature: 0.3 },
   logPrompts: false,
   safety: "BLOCK_NONE",
   intellect: { plannerModel: "superbot-fast", criticModel: "superbot", primaryModel: null, maxRounds: 1, deadlineMs: 90000 },
@@ -345,6 +345,10 @@ export function loadConfig() {
     config.fallbacks = process.env.OCEAN_FALLBACK_MODELS.split(",").map((s) => s.trim()).filter(Boolean);
   }
   if (process.env.OCEAN_CACHE) config.cache.enabled = parseBool(process.env.OCEAN_CACHE, config.cache.enabled);
+  if (process.env.OCEAN_CACHE_MAX_TEMPERATURE) {
+    const maxTemperature = Number(process.env.OCEAN_CACHE_MAX_TEMPERATURE);
+    if (Number.isFinite(maxTemperature)) config.cache.maxTemperature = Math.max(0, Math.min(2, maxTemperature));
+  }
   if (process.env.OCEAN_LOG_PROMPTS) config.logPrompts = parseBool(process.env.OCEAN_LOG_PROMPTS, config.logPrompts);
   if (process.env.OCEAN_SAFETY) config.safety = process.env.OCEAN_SAFETY;
   if (process.env.OCEAN_ROUTE) config.route = process.env.OCEAN_ROUTE;
@@ -371,7 +375,6 @@ export function loadConfig() {
     if (!key && id === "gemini" && process.env.OCEAN_BRAIN_KEY) key = process.env.OCEAN_BRAIN_KEY.trim();
     config._secrets[id] = key;
   }
-  if (process.env.OCEAN_DEFAULT_MODEL) config.defaultModel = process.env.OCEAN_DEFAULT_MODEL;
   return config;
 }
 
@@ -524,7 +527,6 @@ export function providerOrder(config, model) {
     if (brain) push("brain");
     if (directGemini) push("gemini");
     push("relay");
-    if (providerConfigured(config, "gemini")) push("gemini");
   }
   if (/^(gpt|o\d)/i.test(model) && providerConfigured(config, "openai")) push("openai");
   if (model.includes("/") && providerConfigured(config, "openrouter")) push("openrouter");

@@ -2036,7 +2036,7 @@ function renderDocs() {
         <div class="check-row"><span>Intellect engine (auto, deep, max)</span><span class="badge ok">adaptive</span></div>
         <div class="check-row"><span>Reasoning effort</span><span class="badge ok">Gemini thinking levels</span></div>
         <div class="check-row"><span>Embeddings</span><span class="badge ${state.status?.capabilities?.embeddings ? "ok" : "warn"}">${state.status?.capabilities?.embeddings ? "yes" : "needs Gemini key"}</span></div>
-        <div class="check-row"><span>Exact-match cache</span><span class="badge ok">temperature 0</span></div>
+        <div class="check-row"><span>Exact-match cache</span><span class="badge ok">low temperature · streaming too</span></div>
       </section>
     </div>
 
@@ -2080,7 +2080,8 @@ function renderDocs() {
       ${endpointRow("GET", "/v1/usage?days=14", "Daily usage for the current key.")}
       ${endpointRow("GET", "/v1/requests?limit=50", "Recent request metadata for the current key.")}
       ${endpointRow("POST", "/v1/feedback", "Rate a reply with rating up or down (or 2-5 stars). A correction becomes a lesson.")}
-      ${endpointRow("GET", "/v1/rewards", "Reward statistics, learned policy, lessons and recent scores.")}
+      ${endpointRow("GET", "/v1/rewards", "Reward statistics, learned policy, lessons, route stats and recent scores.")}
+      ${endpointRow("GET", "/v1/rewards/dataset?format=jsonl", "Rewarded prompt/reply pairs as OpenAI fine-tune JSONL.")}
       ${endpointRow("POST", "/v1/teach", "Teach Ocean a lesson that joins her system prompt on the next chat.")}
       ${endpointRow("GET", "/v1/teaching", "Lessons and the current learned policy.")}
       ${endpointRow("GET", "/v1/plans", "Subscription plans, limits and features. Public.")}
@@ -2322,7 +2323,7 @@ async function renderSettingsView() {
               <div class="field"><label for="setting-safety">Safety</label><select id="setting-safety"><option value="BLOCK_NONE" ${config.safety === "BLOCK_NONE" ? "selected" : ""}>BLOCK_NONE</option><option value="default" ${config.safety === "default" ? "selected" : ""}>Provider default</option><option value="OFF" ${config.safety === "OFF" ? "selected" : ""}>OFF</option></select></div>
               <div class="field"><label for="setting-route">Gemini route</label><select id="setting-route"><option value="auto" ${config.route === "auto" ? "selected" : ""}>Direct if key, else relay</option><option value="relay" ${config.route === "relay" ? "selected" : ""}>Relay first</option></select></div>
             </div>
-            <div class="check-row"><div><div class="cell-strong">Exact-match cache</div><div class="tiny muted">Only for temperature 0, non-streaming requests.</div></div><label class="switch"><input type="checkbox" id="setting-cache" ${config.cache?.enabled !== false ? "checked" : ""}><span></span></label></div>
+            <div class="check-row"><div><div class="cell-strong">Exact-match cache</div><div class="tiny muted">Low-temperature replies, including streamed ones, return instantly.</div></div><label class="switch"><input type="checkbox" id="setting-cache" ${config.cache?.enabled !== false ? "checked" : ""}><span></span></label></div>
             <div class="field-row">
               <div class="field"><label for="setting-ttl">Cache TTL (seconds)</label><input id="setting-ttl" type="number" min="0" max="86400" value="${config.cache?.ttlSeconds ?? 300}"></div>
               <div class="field"><label for="setting-max">Cache entries</label><input id="setting-max" type="number" min="1" max="5000" value="${config.cache?.maxEntries ?? 200}"></div>
@@ -3211,12 +3212,16 @@ async function renderTrainView() {
     const avg = stats.avg_reward == null ? "—" : (stats.avg_reward > 0 ? "+" : "") + Number(stats.avg_reward).toFixed(2);
     const positive = stats.positive_rate == null ? "—" : Math.round(stats.positive_rate * 100) + "%";
     const last7 = stats.last7_avg == null ? "—" : (stats.last7_avg > 0 ? "+" : "") + Number(stats.last7_avg).toFixed(2);
+    const speed = stats.avg_latency_ms == null ? "—" : (stats.avg_latency_ms / 1000).toFixed(2) + "s";
+    const datasetCount = data.dataset?.count || 0;
+    const fastest = data.routing?.fastest ? data.routing.fastest.provider + " · " + data.routing.fastest.model : "Learning from calls";
     const isAdmin = state.me?.role === "admin";
     container.innerHTML = `
       <div class="stat-grid">
         ${statCard("Reward score", avg, num(stats.scored || 0) + " replies scored")}
         ${statCard("Thumbs up", positive, num(stats.up || 0) + " up · " + num(stats.down || 0) + " down")}
         ${statCard("Last 7 days", last7, "Average reward")}
+        ${statCard("Average speed", speed, fastest)}
         ${statCard("Lessons", num(stats.lessons || 0), "Taught to Ocean")}
       </div>
 
@@ -3249,14 +3254,18 @@ async function renderTrainView() {
 
       <section class="card mt-16">
         <div class="card-head">
-          <div><h2 class="card-title">Reward loop</h2><p class="card-sub">Every reply gets an automatic score from its shape and quality. A thumbs up or down carries more weight, and the highest-reward exchanges plus every lesson are compiled into the learned policy attached to future chats.</p></div>
-          ${isAdmin ? '<button class="btn ghost" id="train-compile" type="button">Compile policy now</button>' : ""}
+          <div><h2 class="card-title">Reward loop</h2><p class="card-sub">Every reply gets an automatic score from its shape and quality. A thumbs up or down carries more weight, and feedback trains the policy immediately. The highest-reward exchanges plus every lesson are attached to future chats.</p></div>
+          <div class="card-actions">
+            <button class="btn ghost" id="export-dataset" type="button">Export training data</button>
+            ${isAdmin ? '<button class="btn ghost" id="train-compile" type="button">Train now</button>' : ""}
+          </div>
         </div>
         <div class="mini-bars" aria-label="Recent reward balance">
           <span class="mini-bar up" style="width:${stats.up || stats.down ? Math.round(((stats.up || 0) / ((stats.up || 0) + (stats.down || 0))) * 100) : 50}%"></span>
           <span class="mini-bar down" style="width:${stats.up || stats.down ? Math.round(((stats.down || 0) / ((stats.up || 0) + (stats.down || 0))) * 100) : 50}%"></span>
         </div>
-        <p class="tiny muted" style="margin-top:8px">Policy block: ${num((data.policy?.prompt_text || "").length)} characters · ${num((data.policy?.exemplars || []).length)} top-rated examples.</p>
+        <p class="tiny muted" style="margin-top:8px">Policy block: ${num((data.policy?.prompt_text || "").length)} characters · ${num((data.policy?.exemplars || []).length)} top-rated examples · ${num(datasetCount)} fine-tune pairs ready.</p>
+        <p class="tiny muted" style="margin-top:4px">${stats.last_trained_at ? "Last trained " + escapeHtml(timeAgo(stats.last_trained_at)) + "." : "Feedback trains the policy automatically."} Route stats: ${escapeHtml(fastest)}.</p>
       </section>
 
       <section class="card mt-16">
@@ -3301,12 +3310,28 @@ async function renderTrainView() {
         }
       });
     });
+    $("#export-dataset")?.addEventListener("click", async () => {
+      try {
+        const response = await fetch("/v1/rewards/dataset?format=jsonl", { headers: { authorization: "Bearer " + state.key } });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "ocean-training-data.jsonl";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        toast("Training data exported ✓");
+      } catch (error) {
+        toast(error.message);
+      }
+    });
     $("#train-compile")?.addEventListener("click", async () => {
       const button = $("#train-compile");
       button.disabled = true;
       try {
         const result = await api("/v1/rewards/train", { method: "POST" });
-        toast("Policy compiled · " + result.lessons + " lessons, " + result.exemplars + " examples");
+        toast("Trained · " + result.lessons + " lessons · " + result.dataset_examples + " pairs");
         renderTrainView();
       } catch (error) {
         toast(error.message);

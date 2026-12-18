@@ -7,14 +7,16 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createApp } from "../src/app.mjs";
 import { KeyStore } from "../src/keys.mjs";
-import { loadConfig, brainReady } from "../src/config.mjs";
+import { loadConfig, brainReady, providerOrder } from "../src/config.mjs";
 import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
 import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
 import { unzip } from "../src/documents.mjs";
 import { ffmpegAvailable } from "../src/motion.mjs";
 import { htmlToText, parseDuckDuckGoLite } from "../src/web.mjs";
 import { isAbortError, timeoutSignal } from "../src/util.mjs";
-import { normalizeRating, scoreReply } from "../src/rewards.mjs";
+import { datasetJsonl, normalizeRating, scoreReply } from "../src/rewards.mjs";
+import { RouteLearner } from "../src/routing.mjs";
+import { OpenAIProvider } from "../src/providers/openai.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -402,6 +404,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
+    assert.equal(health.payload.version, "1.7.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -549,6 +552,26 @@ describe("OCEAN AI", () => {
     assert.ok(intellect.steps.some((step) => step.name === "draft_B"));
     assert.ok(intellect.steps.some((step) => step.name === "judge"));
     assert.ok(result.payload.choices[0].message.content.length > 0);
+  });
+
+  test("fast modes send a low Gemini thinking level unless the caller set one", async () => {
+    const before = geminiState.calls.length;
+    const greeting = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "gemini-4-carbon", messages: [{ role: "user", content: "hi" }] },
+    });
+    assert.equal(greeting.response.status, 200);
+    assert.equal(greeting.response.headers.get("x-ocean-intellect"), "instant");
+    const greetingSent = geminiState.calls[before].body;
+    assert.equal(greetingSent.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+
+    const standard = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "gemini-4-carbon", temperature: 0.7, messages: [{ role: "user", content: "What is the capital of France? One word." }] },
+    });
+    assert.equal(standard.response.status, 200);
+    const standardSent = geminiState.calls.at(-1).body;
+    assert.equal(standardSent.generationConfig.thinkingConfig.thinkingLevel, "LOW");
   });
 
   test("adaptive intellect stays instant for a greeting and deepens a real question", async () => {
@@ -2065,6 +2088,145 @@ describe("OCEAN AI", () => {
       assert.ok(String(own.body.messages[0].content).includes(correction));
     });
 
+    test("a thumbs down with tags trains immediately and the training data exports", async () => {
+      const prompt = "Tag lesson probe " + Date.now() + ": list one benefit of caching.";
+      const chat = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", temperature: 0.4, messages: [{ role: "user", content: prompt }] },
+      });
+      assert.equal(chat.response.status, 200);
+      const requestId = chat.response.headers.get("x-request-id");
+      const feedback = await call("/v1/feedback", {
+        method: "POST",
+        body: { request_id: requestId, rating: "down", tags: ["too long"] },
+      });
+      assert.equal(feedback.response.status, 201);
+      assert.equal(feedback.payload.lesson.kind, "avoid");
+      assert.match(feedback.payload.lesson.instruction, /too long/);
+      assert.ok(feedback.payload.trained_at, "feedback refreshes the trained snapshot");
+      assert.ok(feedback.payload.stats.avg_latency_ms != null, "reply latency is kept as part of the training record");
+
+      const positive = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", temperature: 0.4, messages: [{ role: "user", content: prompt }] },
+      });
+      const positiveId = positive.response.headers.get("x-request-id");
+      await call("/v1/feedback", { method: "POST", body: { request_id: positiveId, rating: "up" } });
+
+      const dataset = await call("/v1/rewards/dataset");
+      assert.equal(dataset.response.status, 200);
+      assert.ok(dataset.payload.count >= 1);
+      const rows = dataset.payload.jsonl.trim().split("\n").map((line) => JSON.parse(line));
+      const hit = rows.find((row) => row.messages[0].content === prompt);
+      assert.ok(hit, "a rewarded exchange appears in the dataset");
+      assert.equal(hit.messages[1].role, "assistant");
+      assert.equal(typeof hit.metadata.reward, "number");
+
+      const raw = await call("/v1/rewards/dataset?format=jsonl");
+      assert.equal(raw.response.status, 200);
+      assert.match(raw.response.headers.get("content-type"), /ndjson/);
+      assert.ok(raw.text.includes("Tag lesson probe"));
+      assert.equal(datasetJsonl([{ a: 1 }]), '{"a":1}\n');
+
+      const snapshot = JSON.parse(fs.readFileSync(path.join(tempDir, "reward-policy.json"), "utf8"));
+      assert.equal(snapshot.version, 2);
+      assert.ok(snapshot.dataset_examples >= 1);
+      const rewards = await call("/v1/rewards");
+      assert.ok(rewards.payload.dataset.count >= 1);
+      assert.ok(rewards.payload.routing, "route stats travel with reward stats");
+    });
+
+    test("streaming replies use the response cache and skip the upstream", async () => {
+      const body = {
+        model: "mock-pro",
+        temperature: 0,
+        stream: true,
+        stream_options: { include_usage: true },
+        messages: [{ role: "user", content: "streaming cache probe " + Date.now() }],
+      };
+      const before = openAIState.calls.length;
+      const first = await call("/v1/chat/completions", { method: "POST", body });
+      assert.equal(first.response.status, 200);
+      assert.equal(first.response.headers.get("x-ocean-cache"), "miss");
+      assert.match(first.text, /Hello/);
+      assert.match(first.text, /\[DONE\]/);
+      assert.equal(openAIState.calls.length, before + 1);
+      const second = await call("/v1/chat/completions", { method: "POST", body });
+      assert.equal(second.response.status, 200);
+      assert.equal(second.response.headers.get("x-ocean-cache"), "hit");
+      assert.match(second.text, /Hello world/);
+      assert.match(second.text, /\[DONE\]/);
+      assert.equal(openAIState.calls.length, before + 1, "cached stream never reaches the upstream");
+    });
+
+    test("route learner prefers the faster provider and remembers it", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-router-"));
+      try {
+        const learner = await new RouteLearner(dir).init();
+        assert.deepEqual(learner.order(["slow", "fast"], "m"), ["slow", "fast"]);
+        learner.record("slow", "m", { latencyMs: 900, ok: true });
+        learner.record("fast", "m", { latencyMs: 120, ok: true });
+        assert.deepEqual(learner.order(["slow", "fast"], "m"), ["fast", "slow"]);
+        const reloaded = await new RouteLearner(dir).init();
+        assert.equal(reloaded.snapshot().fastest.provider, "fast");
+        reloaded.record("fast", "m", { latencyMs: 5, ok: false });
+        reloaded.record("fast", "m", { latencyMs: 5, ok: false });
+        assert.deepEqual(reloaded.order(["fast", "unknown"], "m"), ["unknown", "fast"]);
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("an unconfigured relay is skipped and the ocean alias goes straight to Gemini", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-fast-route-"));
+      const previousDataDir = process.env.DATA_DIR;
+      let localApp;
+      let localServer;
+      try {
+        process.env.DATA_DIR = dir;
+        const config = loadConfig();
+        config._dir = dir;
+        config._file = path.join(dir, "config.json");
+        config.providers.relay.baseUrl = "http://127.0.0.1:9";
+        config.providers.relay.apiKeyEnc = null;
+        config.providers.relay.enabled = true;
+        config.providers.gemini.baseUrl = mockGemini.url + "/v1beta";
+        config.providers.gemini.apiKeyEnc = null;
+        config.providers.gemini.enabled = true;
+        for (const id of Object.keys(config.providers)) {
+          if (id !== "relay" && id !== "gemini") config.providers[id].enabled = false;
+        }
+        config._secrets = { gemini: "mock-gemini-key" };
+        config.cache = { enabled: false, ttlSeconds: 0, maxEntries: 1 };
+        localApp = await createApp(config);
+        localServer = http.createServer((req, res) => localApp.handle(req, res));
+        await new Promise((resolve) => localServer.listen(0, "127.0.0.1", resolve));
+        const key = fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim();
+        const generations = () => geminiState.calls.filter((call) => call.path.endsWith(":generateContent")).length;
+        const before = generations();
+        const response = await fetch("http://127.0.0.1:" + localServer.address().port + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "fast route probe" }] }),
+        });
+        assert.equal(response.status, 200);
+        const payload = await response.json();
+        assert.equal(payload.ocean.provider, "gemini");
+        assert.equal(payload.ocean.upstream, "gemini-4-carbon");
+        assert.equal(generations(), before + 1, "one upstream call, no failed relay hop");
+        assert.match(geminiState.calls.at(-1).path, /gemini-4-carbon/);
+        assert.equal(new OpenAIProvider({ id: "relay", baseUrl: "http://127.0.0.1:9", apiKey: "" }).configured, false);
+        const geminiOnly = providerOrder(config, "gemini-4-carbon");
+        assert.ok(!geminiOnly.slice(0, 1).includes("relay"));
+      } finally {
+        if (localServer) await new Promise((resolve) => localServer.close(resolve));
+        if (localApp) await localApp.close();
+        if (previousDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = previousDataDir;
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
     test("teaching lessons can be added, listed, removed and trained", async () => {
       const added = await call("/v1/teach", { method: "POST", body: { instruction: "Keep answers under 120 words unless asked.", kind: "style" } });
       assert.equal(added.response.status, 201);
@@ -2124,7 +2286,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261217b"));
+      assert.ok(html.includes("20261218a"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");

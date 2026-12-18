@@ -77,7 +77,8 @@ export function classifyTask({ messages = [], body = {} } = {}) {
     score -= 4;
     if (!signals.includes("greeting")) signals.push("greeting");
   }
-  const substantive = signals.some((signal) => ["analytical", "code", "quantitative", "constraints", "multi_step"].includes(signal));
+  const substantive = signals.some((signal) => ["analytical", "code", "quantitative", "multi_step"].includes(signal))
+    || (signals.includes("constraints") && (text.length >= 60 || /\?/.test(text)));
   if (!substantive && text.length < 60 && !/\?/.test(text) && !/\b(why|how|explain|compare|write|make|build|fix|help)\b/.test(lower)) {
     score -= 2;
     if (!signals.includes("short")) signals.push("short");

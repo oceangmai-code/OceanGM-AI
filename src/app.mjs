@@ -45,7 +45,8 @@ import { DOCUMENT_FORMATS, buildDocument, normalizeFormat, safeFilename } from "
 import { renderComposition, renderMusic } from "./synth.mjs";
 import { buildMuseSystem, normalizeMusePlan, publicMusePlan, sanitizeDevice } from "./muse.mjs";
 import { withPersona, withRewardPolicy } from "./persona.mjs";
-import { RewardStore } from "./rewards.mjs";
+import { RewardStore, datasetJsonl } from "./rewards.mjs";
+import { RouteLearner } from "./routing.mjs";
 import { PLANS, WaitlistStore, createCheckoutSession, normalizePlan, planLimits, publicPlans } from "./plans.mjs";
 import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChord } from "./music.mjs";
 import { WEB_SYSTEM, fetchWebPage, webEvidence, webResearch, webSearch } from "./web.mjs";
@@ -126,6 +127,7 @@ class App {
     this.semaphore = new Semaphore(config.concurrency || 8);
     this.videoJobs = new Map();
     this.rewards = new RewardStore(this.config._dir);
+    this.router = new RouteLearner(this.config._dir);
     this.waitlist = new WaitlistStore(path.join(this.config._dir, "waitlist.ndjson"));
     this.routes = this.buildRoutes();
   }
@@ -136,6 +138,7 @@ class App {
     this.usage = await new UsageStore(path.join(this.config._dir, "usage.ndjson")).init();
     this.files = await new FileStore(path.join(this.config._dir, "files")).init();
     await this.rewards.init();
+    await this.router.init();
     await this.waitlist.init();
     this.refreshCatalogs().catch((error) => log("warn", "catalog refresh failed", { error: error.message }));
     return this;
@@ -185,6 +188,7 @@ class App {
       { method: "POST", path: "/v1/checkout", auth: false, body: true, handler: this.checkout },
       { method: "POST", path: "/v1/feedback", auth: true, body: true, handler: this.feedback },
       { method: "GET", path: "/v1/rewards", auth: true, handler: this.rewardStats },
+      { method: "GET", path: "/v1/rewards/dataset", auth: true, handler: this.rewardDataset },
       { method: "POST", path: "/v1/rewards/train", auth: true, admin: true, handler: this.rewardTrain },
       { method: "GET", path: "/v1/teaching", auth: true, handler: this.listTeaching },
       { method: "POST", path: "/v1/teach", auth: true, body: true, handler: this.addTeaching },
@@ -422,6 +426,9 @@ class App {
         target = model.slice(slash + 1);
         providers = [prefix];
       }
+      // Learned route stats decide which of several healthy providers to try
+      // first; with no history this keeps the configured order unchanged.
+      providers = this.router.order(providers, target);
       if (!providers.length) return;
       seen.add(model);
       candidates.push({ model: target, providers });
@@ -500,9 +507,12 @@ class App {
     const intellect = resolveIntellect({ body, alias: resolved.alias, messages: body.messages });
     if (intellect.mode !== "instant") {
       body.messages = applyIntellect(body.messages, intellect.mode);
-      if (body.reasoning_effort == null) {
-        body.reasoning_effort = intellect.mode === "max" ? "max" : "high";
-      }
+    }
+    // Give providers a sensible default thinking level even for instant
+    // requests. Without this Gemini uses its own slow default, which made a
+    // one-line reply take several seconds. An explicit caller value wins.
+    if (body.reasoning_effort == null) {
+      body.reasoning_effort = ({ instant: "none", standard: "low", deep: "high", max: "max" })[intellect.mode] || "none";
     }
 
     if (intellect.mode === "deep" || intellect.mode === "max") {
@@ -511,7 +521,10 @@ class App {
           await this.streamDeliberate(ctx, { body, requested, plan, intellect });
         } else {
           const result = await this.deliberateChat(ctx, { body, requested, plan, intellect });
-          this.recordAutoReward(ctx, { body, requested, text: extractText(result.response) });
+          this.recordAutoReward(ctx, {
+            body, requested, text: extractText(result.response),
+            latencyMs: result.latencyMs, mode: intellect.mode, provider: result.provider, upstream: result.upstream,
+          });
           this.recordUsage({
             record: ctx.record,
             model: requested,
@@ -555,7 +568,10 @@ class App {
           await this.streamChat(ctx, { body, requested, plan: fallbackPlan, intellect: fallbackIntellect });
         } else {
           const fallback = await this.completeChat(ctx, { body, requested, plan: fallbackPlan });
-          this.recordAutoReward(ctx, { body, requested, text: extractText(fallback.response) });
+          this.recordAutoReward(ctx, {
+            body, requested, text: extractText(fallback.response),
+            latencyMs: fallback.latencyMs, mode: "standard", provider: fallback.provider, upstream: fallback.upstream,
+          });
           fallback.response.ocean = {
             ...(fallback.response.ocean || {}),
             intellect: { mode: "standard", requested: intellect.mode, fallback: true },
@@ -576,7 +592,10 @@ class App {
       await this.streamChat(ctx, { body, requested, plan, intellect });
     } else {
       const result = await this.completeChat(ctx, { body, requested, plan });
-      this.recordAutoReward(ctx, { body, requested, text: extractText(result.response) });
+      this.recordAutoReward(ctx, {
+        body, requested, text: extractText(result.response),
+        latencyMs: result.latencyMs, mode: intellect.mode, provider: result.provider, upstream: result.upstream,
+      });
       sendJson(ctx.res, 200, result.response, {
         "x-ocean-model": requested,
         "x-ocean-upstream": result.upstream,
@@ -587,10 +606,18 @@ class App {
     }
   }
 
+  isCacheable(ctx, body, allowCache = true) {
+    if (!allowCache) return false;
+    const bypass = String(ctx.req.headers["x-ocean-cache"] || "").toLowerCase() === "bypass" || body.cache === false;
+    if (bypass) return false;
+    const ceiling = Number(this.config.cache?.maxTemperature ?? 0.3);
+    const temperature = body.temperature == null ? ceiling : Number(body.temperature);
+    return Number.isFinite(temperature) && temperature <= ceiling;
+  }
+
   async completeChat(ctx, { body, requested, plan, record = true, allowCache = true }) {
     const cacheKey = this.cache.key(body, requested);
-    const bypass = String(ctx.req.headers["x-ocean-cache"] || "").toLowerCase() === "bypass" || body.cache === false;
-    const cacheable = allowCache && !bypass && Number(body.temperature) === 0 && !body.stream;
+    const cacheable = this.isCacheable(ctx, body, allowCache) && !body.stream;
     if (cacheable) {
       const hit = this.cache.get(cacheKey);
       if (hit) {
@@ -634,6 +661,7 @@ class App {
             code: "server_busy",
           });
         }
+        const attemptStarted = Date.now();
         try {
           const raw = await provider.chat({
             body: stripInternal(body),
@@ -641,6 +669,7 @@ class App {
             alias: requested,
             signal: ctx.abort.signal,
           });
+          const attemptMs = Date.now() - attemptStarted;
           const response = {
             ...raw,
             id,
@@ -656,6 +685,7 @@ class App {
             },
           };
           this.markProvider(providerId, null);
+          this.router.record(providerId, candidate.model, { latencyMs: attemptMs, ok: true });
           const rawText = extractText(response);
           if (rawText) {
             const cleaned = cleanReply(rawText);
@@ -690,6 +720,7 @@ class App {
           lastError = error;
           attempts.push(attempt(candidate.model, providerId, error, started));
           this.markProvider(providerId, error);
+          this.router.record(providerId, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false });
           if (!isRetryable(error)) throw error;
         } finally {
           this.semaphore.release();
@@ -846,7 +877,10 @@ class App {
     });
     sseWrite(ctx.res, "[DONE]");
     ctx.res.end();
-    this.recordAutoReward(ctx, { body, requested, text: content });
+    this.recordAutoReward(ctx, {
+      body, requested, text: content,
+      latencyMs: result.latencyMs, mode: intellect.mode, provider: result.provider, upstream: result.upstream,
+    });
     this.recordUsage({
       record: ctx.record,
       model: requested,
@@ -867,6 +901,8 @@ class App {
     const id = "chatcmpl-" + uuid();
     const created = Math.floor(Date.now() / 1000);
     const started = Date.now();
+    const cacheKey = this.cache.key(body, requested);
+    const cacheable = this.isCacheable(ctx, body) && !(Array.isArray(body.tools) && body.tools.length);
     const attempts = [];
     let lastError = null;
     let connected = false;
@@ -876,6 +912,76 @@ class App {
     let providerId = null;
     let finishReason = null;
     let sentFirst = false;
+
+    if (cacheable) {
+      const hit = this.cache.get(cacheKey);
+      if (hit) {
+        const cachedText = extractText(hit);
+        const cachedUsage = hit.usage || {
+          prompt_tokens: estimateRequestTokens(body),
+          completion_tokens: estimateTokens(cachedText),
+          total_tokens: estimateRequestTokens(body) + estimateTokens(cachedText),
+          estimated: true,
+        };
+        this.startSse(ctx.res, {
+          ...(intellect ? { "x-ocean-intellect": intellect.mode } : {}),
+          "x-ocean-cache": "hit",
+          "x-ocean-latency-ms": "0",
+        });
+        sseWrite(ctx.res, {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model: requested,
+          choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
+          ocean: { upstream: hit.ocean?.upstream || upstream || requested, provider: hit.ocean?.provider || "cache", cached: true },
+        });
+        for (let index = 0; index < cachedText.length; index += 48) {
+          sseWrite(ctx.res, {
+            id,
+            object: "chat.completion.chunk",
+            created,
+            model: requested,
+            choices: [{ index: 0, delta: { content: cachedText.slice(index, index + 48) }, finish_reason: null }],
+          });
+        }
+        if (body.stream_options?.include_usage) {
+          sseWrite(ctx.res, {
+            id,
+            object: "chat.completion.chunk",
+            created,
+            model: requested,
+            choices: [],
+            usage: cachedUsage,
+            ocean: { upstream: hit.ocean?.upstream || requested, provider: hit.ocean?.provider || "cache", cached: true, latency_ms: 0, request_id: ctx.requestId },
+          });
+        }
+        sseWrite(ctx.res, {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model: requested,
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        });
+        sseWrite(ctx.res, "[DONE]");
+        ctx.res.end();
+        this.recordUsage({
+          record: ctx.record,
+          model: requested,
+          upstream: hit.ocean?.upstream || requested,
+          provider: hit.ocean?.provider || "cache",
+          usage: cachedUsage,
+          latencyMs: 0,
+          status: 200,
+          stream: true,
+          cached: true,
+          requestId: ctx.requestId,
+          body,
+          text: cachedText,
+        });
+        return;
+      }
+    }
 
     for (const candidate of plan) {
       for (const provider of candidate.providers) {
@@ -889,6 +995,7 @@ class App {
         }
 
         let iterator;
+        const attemptStarted = Date.now();
         try {
           iterator = adapter.stream({
             body: stripInternal(body),
@@ -898,7 +1005,11 @@ class App {
           })[Symbol.asyncIterator]();
           const first = await withTimeout(iterator.next(), 60000, "The upstream took too long to start answering.");
           if (first.done) throw new UpstreamError("The upstream returned an empty stream.", { status: 502, retryable: true, provider });
-          this.startSse(ctx.res, intellect ? { "x-ocean-intellect": intellect.mode } : {});
+          this.router.record(provider, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: true });
+          this.startSse(ctx.res, {
+            ...(intellect ? { "x-ocean-intellect": intellect.mode } : {}),
+            "x-ocean-cache": "miss",
+          });
           connected = true;
           upstream = candidate.model;
           providerId = provider;
@@ -945,6 +1056,7 @@ class App {
           }
           break;
         } catch (error) {
+          this.router.record(provider, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false });
           if (connected) {
             sseWrite(ctx.res, {
               error: {
@@ -1006,12 +1118,24 @@ class App {
       throw withAttempts(lastError, attempts);
     }
 
+    const totalMs = Date.now() - started;
     const finalUsage = usage || {
       prompt_tokens: estimateRequestTokens(body),
       completion_tokens: estimateTokens(text),
       total_tokens: estimateRequestTokens(body) + estimateTokens(text),
       estimated: true,
     };
+    if (cacheable && text) {
+      this.cache.set(cacheKey, {
+        id,
+        object: "chat.completion",
+        created,
+        model: requested,
+        choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: finishReason || "stop" }],
+        usage: finalUsage,
+        ocean: { upstream, provider: providerId, latency_ms: totalMs, cached: false },
+      });
+    }
     if (body.stream_options?.include_usage) {
       sseWrite(ctx.res, {
         id,
@@ -1023,7 +1147,7 @@ class App {
         ocean: {
           upstream,
           provider: providerId,
-          latency_ms: Date.now() - started,
+          latency_ms: totalMs,
           request_id: ctx.requestId,
           finish_reason: finishReason,
         },
@@ -1031,14 +1155,17 @@ class App {
     }
     sseWrite(ctx.res, "[DONE]");
     ctx.res.end();
-    this.recordAutoReward(ctx, { body, requested, text });
+    this.recordAutoReward(ctx, {
+      body, requested, text,
+      latencyMs: totalMs, mode: intellect?.mode || null, provider: providerId, upstream,
+    });
     this.recordUsage({
       record: ctx.record,
       model: requested,
       upstream,
       provider: providerId,
       usage: finalUsage,
-      latencyMs: Date.now() - started,
+      latencyMs: totalMs,
       status: 200,
       stream: true,
       cached: false,
@@ -1048,7 +1175,7 @@ class App {
     });
   }
 
-  recordAutoReward(ctx, { body, requested, text }) {
+  recordAutoReward(ctx, { body, requested, text, latencyMs = null, mode = null, provider = null, upstream = null }) {
     try {
       if (!ctx?.requestId || !String(text || "").trim()) return;
       const prompt = lastUserText(Array.isArray(body?.messages) ? body.messages : []);
@@ -1058,6 +1185,10 @@ class App {
         model: requested || null,
         prompt,
         reply: String(text).slice(0, 4000),
+        latencyMs,
+        mode,
+        provider,
+        upstream,
       });
     } catch (error) {
       log("warn", "could not score a reply", { error: error?.message || String(error) });
@@ -2814,6 +2945,7 @@ class App {
       id: result.record.id,
       reward: result.record.combined,
       lesson: result.lesson || null,
+      trained_at: result.trained?.trained_at || null,
       stats: this.rewards.stats(),
     }, { "x-ocean-reward": String(result.record.combined) });
   }
@@ -2825,6 +2957,29 @@ class App {
       policy: this.rewards.policy(),
       lessons: this.rewards.listLessons(),
       recent: this.rewards.recent(24),
+      dataset: { count: this.rewards.dataset().length, endpoint: "/v1/rewards/dataset" },
+      routing: this.router.snapshot(),
+    });
+  }
+
+  rewardDataset(ctx) {
+    const rows = this.rewards.dataset(Number(ctx.url.searchParams.get("limit")) || 500);
+    if (String(ctx.url.searchParams.get("format") || "").toLowerCase() === "jsonl") {
+      const body = datasetJsonl(rows);
+      ctx.res.writeHead(200, {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-store",
+        "content-length": Buffer.byteLength(body),
+      });
+      ctx.res.end(body);
+      return;
+    }
+    sendJson(ctx.res, 200, {
+      object: "ocean.training_dataset",
+      format: "openai-chat-jsonl",
+      count: rows.length,
+      updated_at: new Date().toISOString(),
+      jsonl: datasetJsonl(rows),
     });
   }
 
@@ -2903,6 +3058,7 @@ class App {
       },
       recent: this.usage.recentEntries(40),
       cache: this.cache.stats(),
+      routing: this.router.snapshot(),
       config: publicConfig(this.config),
     });
   }

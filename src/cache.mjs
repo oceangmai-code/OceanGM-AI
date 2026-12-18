@@ -23,6 +23,9 @@ export class ResponseCache {
       seed: body.seed ?? null,
       stop: body.stop ?? null,
       reasoning_effort: body.reasoning_effort ?? null,
+      intellect: body.intellect ?? body.intelligence ?? body.mode ?? null,
+      web: body.web || null,
+      music: body.music === true ? true : null,
     };
     return crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
   }

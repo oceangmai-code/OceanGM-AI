@@ -57,6 +57,10 @@ export function normalizeRating(value) {
  * that answer in a complete, structured way and penalise refusal boilerplate,
  * truncation and empty echoes.
  */
+export function datasetJsonl(rows = []) {
+  return rows.map((row) => JSON.stringify(row)).join("\n") + (rows.length ? "\n" : "");
+}
+
 export function scoreReply({ prompt = "", reply = "" } = {}) {
   const text = String(reply || "").trim();
   const asked = String(prompt || "").trim();
@@ -113,6 +117,7 @@ export class RewardStore {
     this.snapshotFile = path.join(dir, "reward-policy.json");
     this.records = [];
     this.lessons = [];
+    this.lastTrainedAt = null;
     this._promptCache = null;
   }
 
@@ -137,6 +142,10 @@ export class RewardStore {
     } catch (error) {
       if (error.code !== "ENOENT") log("warn", "teaching file is unreadable; starting fresh", { error: error.message });
     }
+    try {
+      const snapshot = JSON.parse(fs.readFileSync(this.snapshotFile, "utf8"));
+      if (snapshot?.trained_at) this.lastTrainedAt = snapshot.trained_at;
+    } catch {}
     return this;
   }
 
@@ -155,7 +164,7 @@ export class RewardStore {
     }
   }
 
-  _addRecord({ requestId = null, keyId = null, model = null, prompt = "", reply = "", auto = null, user = null }) {
+  _addRecord({ requestId = null, keyId = null, model = null, prompt = "", reply = "", auto = null, user = null, latencyMs = null, mode = null, provider = null, upstream = null }) {
     const combined = user && auto
       ? round(clamp(0.35 * auto.reward + 0.65 * user.reward, -1, 1))
       : user
@@ -169,6 +178,10 @@ export class RewardStore {
       requestId: requestId || null,
       keyId: keyId || null,
       model: model || null,
+      provider: provider || null,
+      upstream: upstream || null,
+      mode: mode || null,
+      latencyMs: Number.isFinite(Number(latencyMs)) ? Math.max(0, Number(latencyMs)) : null,
       prompt: trim(prompt, 1200),
       reply: trim(reply, 4000),
       auto,
@@ -182,12 +195,12 @@ export class RewardStore {
   }
 
   /** Record the automatic score for a completed reply, so later feedback can find it. */
-  recordAuto({ requestId, keyId, model, prompt, reply } = {}) {
+  recordAuto({ requestId, keyId, model, prompt, reply, latencyMs = null, mode = null, provider = null, upstream = null } = {}) {
     if (!requestId || !String(reply || "").trim()) return null;
     const existing = this.records.find((record) => record.requestId === requestId);
     if (existing) return existing;
     const auto = scoreReply({ prompt, reply });
-    const record = this._addRecord({ requestId, keyId, model, prompt, reply, auto });
+    const record = this._addRecord({ requestId, keyId, model, prompt, reply, auto, latencyMs, mode, provider, upstream });
     this._persist();
     return record;
   }
@@ -228,9 +241,18 @@ export class RewardStore {
     let lesson = null;
     if (userReward < 0 && (cleanCorrection || cleanNote)) {
       lesson = this.teach({ instruction: cleanCorrection || cleanNote, kind: "correction", source: "feedback" });
+    } else if (userReward < 0 && cleanTags.length) {
+      lesson = this.teach({
+        instruction: "Avoid these traits in replies: " + cleanTags.join(", ") + ".",
+        kind: "avoid",
+        source: "feedback",
+      });
     }
     this._persist();
-    return { record, lesson };
+    // Keeping the snapshot fresh means feedback trains immediately instead of
+    // waiting for someone to press an admin button.
+    const trained = this.train();
+    return { record, lesson, trained };
   }
 
   teach({ instruction, kind = "preference", source = "manual" } = {}) {
@@ -268,27 +290,30 @@ export class RewardStore {
 
   stats() {
     const total = this.records.length;
-    let up = 0;
-    let down = 0;
-    let sum = 0;
-    let scored = 0;
+    let up = 0, down = 0, sum = 0, scored = 0;
+    let recentSum = 0, recentCount = 0;
     const tags = new Map();
-    const weekAgo = Date.now() - 7 * 86400000;
-    let recentSum = 0;
-    let recentCount = 0;
     const byModel = new Map();
+    const latencies = [];
+    const weekAgo = Date.now() - 7 * 86400000;
     for (const record of this.records) {
+      if (Number.isFinite(record.latencyMs)) latencies.push(record.latencyMs);
       if (record.auto && Number.isFinite(record.auto.reward)) {
+        const reward = Number(record.combined ?? record.auto.reward);
         scored += 1;
-        sum += Number(record.combined ?? record.auto.reward);
+        sum += reward;
         if (Date.parse(record.ts) >= weekAgo) {
-          recentSum += Number(record.combined ?? record.auto.reward);
+          recentSum += reward;
           recentCount += 1;
         }
         if (record.model) {
-          const bucket = byModel.get(record.model) || { model: record.model, count: 0, sum: 0 };
+          const bucket = byModel.get(record.model) || { model: record.model, count: 0, sum: 0, latencySum: 0, latencyCount: 0 };
           bucket.count += 1;
-          bucket.sum += Number(record.combined ?? record.auto.reward);
+          bucket.sum += reward;
+          if (Number.isFinite(record.latencyMs)) {
+            bucket.latencySum += record.latencyMs;
+            bucket.latencyCount += 1;
+          }
           byModel.set(record.model, bucket);
         }
       }
@@ -299,6 +324,11 @@ export class RewardStore {
       }
     }
     const rated = up + down;
+    const sortedLatency = latencies.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sortedLatency.length / 2);
+    const p50 = sortedLatency.length
+      ? (sortedLatency.length % 2 ? sortedLatency[mid] : (sortedLatency[mid - 1] + sortedLatency[mid]) / 2)
+      : null;
     return {
       total,
       scored,
@@ -308,9 +338,17 @@ export class RewardStore {
       positive_rate: rated ? round(up / rated, 3) : null,
       avg_reward: scored ? round(sum / scored, 3) : null,
       last7_avg: recentCount ? round(recentSum / recentCount, 3) : null,
+      avg_latency_ms: latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : null,
+      p50_latency_ms: p50 == null ? null : Math.round(p50),
       lessons: this.lessons.length,
+      last_trained_at: this.lastTrainedAt,
       tags: [...tags.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([tag, count]) => ({ tag, count })),
-      models: [...byModel.values()].map((bucket) => ({ model: bucket.model, count: bucket.count, avg: round(bucket.sum / bucket.count, 3) })).sort((a, b) => b.count - a.count).slice(0, 8),
+      models: [...byModel.values()].map((bucket) => ({
+        model: bucket.model,
+        count: bucket.count,
+        avg: round(bucket.sum / bucket.count, 3),
+        avg_latency_ms: bucket.latencyCount ? Math.round(bucket.latencySum / bucket.latencyCount) : null,
+      })).sort((a, b) => b.count - a.count).slice(0, 8),
       updated_at: new Date().toISOString(),
     };
   }
@@ -364,6 +402,10 @@ export class RewardStore {
       ts: record.ts,
       request_id: record.requestId,
       model: record.model,
+      provider: record.provider || null,
+      upstream: record.upstream || null,
+      mode: record.mode || null,
+      latency_ms: Number.isFinite(record.latencyMs) ? record.latencyMs : null,
       prompt: trim(record.prompt, 160),
       reply: trim(record.reply, 240),
       reward: record.combined,
@@ -372,16 +414,54 @@ export class RewardStore {
     }));
   }
 
+  /**
+   * Prompt/reply pairs ready for fine-tuning (OpenAI chat format, one JSON
+   * object per line). Only exchanges that earned reward are exported, and
+   * near-duplicate prompts keep their single best example.
+   */
+  dataset(limit = 500) {
+    const max = Math.max(1, Math.min(5000, Number(limit) || 500));
+    const ranked = this.records
+      .filter((record) => record.prompt && record.reply && ((record.user?.reward ?? 0) > 0 || (record.combined ?? -1) >= 0.35))
+      .slice()
+      .sort((a, b) => ((b.user?.reward > 0 ? 1 : 0) - (a.user?.reward > 0 ? 1 : 0)) || ((b.combined || 0) - (a.combined || 0)));
+    const rows = [];
+    const seen = new Set();
+    for (const record of ranked) {
+      const signature = record.prompt.trim().toLowerCase().slice(0, 160);
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      rows.push({
+        messages: [
+          { role: "user", content: record.prompt },
+          { role: "assistant", content: record.reply },
+        ],
+        metadata: { reward: record.combined, model: record.model || null, mode: record.mode || null },
+      });
+      if (rows.length >= max) break;
+    }
+    return rows;
+  }
+
   train() {
     const policy = this.policy();
+    const trainedAt = new Date().toISOString();
+    const dataset = this.dataset();
+    const models = policy.stats.models || [];
+    const fastest = models.filter((model) => model.avg_latency_ms != null).sort((a, b) => a.avg_latency_ms - b.avg_latency_ms)[0] || null;
     const summary = {
-      trained_at: new Date().toISOString(),
+      version: 2,
+      trained_at: trainedAt,
       records: this.records.length,
       exemplars: policy.exemplars.length,
       lessons: policy.lessons.length,
+      dataset_examples: dataset.length,
       prompt_chars: policy.prompt_text.length,
+      avg_latency_ms: policy.stats.avg_latency_ms,
+      fastest_model: fastest ? { model: fastest.model, avg_latency_ms: fastest.avg_latency_ms } : null,
       stats: policy.stats,
     };
+    this.lastTrainedAt = trainedAt;
     try {
       this._writeAtomic(this.snapshotFile, JSON.stringify({ ...summary, policy }, null, 2) + "\n");
     } catch (error) {
