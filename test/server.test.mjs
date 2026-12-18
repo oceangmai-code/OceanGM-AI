@@ -12,7 +12,7 @@ import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
 import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
 import { unzip } from "../src/documents.mjs";
 import { ffmpegAvailable } from "../src/motion.mjs";
-import { htmlToText, parseDuckDuckGoLite } from "../src/web.mjs";
+import { clearWebCache, extractUrls, htmlToText, needsWebLookup, parseBingRss, parseBrave, parseDuckDuckGoLite, parseSerper, parseTavily, queryFromMessage, webSearch } from "../src/web.mjs";
 import { isAbortError, timeoutSignal } from "../src/util.mjs";
 import { datasetJsonl, normalizeRating, scoreReply } from "../src/rewards.mjs";
 import { RouteLearner } from "../src/routing.mjs";
@@ -50,8 +50,9 @@ async function startMock(handler) {
 
 before(async () => {
   tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-test-"));
-  // Keep the suite off this machine's live data/config.json.
+  // Keep the suite off this machine's live data/config.json and off the live internet.
   process.env.DATA_DIR = tempDir;
+  process.env.OCEAN_WEB_AUTO = "off";
 
   openAIState = { calls: [], failModel: "mock-bad", embeddings: [], musePlans: [], failPollinations: false };
   mockOpenAI = await startMock(async (req, res) => {
@@ -404,7 +405,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.7.0");
+    assert.equal(health.payload.version, "1.8.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -479,7 +480,9 @@ describe("OCEAN AI", () => {
     });
     const sent = openAIState.calls.at(-1).body.messages;
     assert.equal(sent.length, 2);
-    assert.equal(sent[0].content, "You are a terse test assistant.");
+    assert.ok(sent[0].content.startsWith("You are a terse test assistant."), "the caller's own system prompt stays first");
+    assert.match(sent[0].content, /## Learned reward policy/);
+    assert.match(sent[0].content, /POST \/v1\/web\/search/);
   });
 
   test("streaming returns SSE chunks and a DONE sentinel", async () => {
@@ -683,7 +686,8 @@ describe("OCEAN AI", () => {
     assert.equal(result.payload.usage.completion_tokens, 6);
     assert.equal(result.payload.usage.completion_tokens_details.reasoning_tokens, 2);
     const sent = geminiState.calls.at(-1).body;
-    assert.equal(sent.systemInstruction.parts[0].text, "be exact");
+    assert.ok(sent.systemInstruction.parts[0].text.startsWith("be exact"), "the caller's own system prompt stays first");
+    assert.match(sent.systemInstruction.parts[0].text, /## Learned reward policy/);
     assert.deepEqual(sent.contents[0].parts[0], { text: "hello gemini" });
     assert.equal(sent.contents[0].parts[1].inlineData.mimeType, "image/png");
     assert.equal(sent.contents[0].parts[1].inlineData.data, "aGVsbG8=");
@@ -1822,6 +1826,182 @@ describe("OCEAN AI", () => {
     assert.match(privatePage.payload.error.message, /private/i);
   });
 
+  test("web results normalise across providers and the auto-web heuristic is conservative", async () => {
+    const brave = parseBrave({ web: { results: [{ title: "Ocean releases 1.8", url: "https://example.org/one", description: "Web access for all." }] } }, 5);
+    assert.equal(brave.length, 1);
+    assert.equal(brave[0].source, "brave");
+    assert.equal(brave[0].url, "https://example.org/one");
+    assert.match(brave[0].snippet, /Web access/);
+
+    const tavily = parseTavily({ results: [{ title: "Tavily hit", url: "https://example.org/two", content: "Tavily body" }] }, 5);
+    assert.equal(tavily[0].source, "tavily");
+    assert.equal(tavily[0].snippet, "Tavily body");
+
+    const serper = parseSerper({ organic: [{ title: "Serper hit", link: "https://example.org/three", snippet: "Serper body" }] }, 5);
+    assert.equal(serper[0].source, "serper");
+    assert.equal(serper[0].url, "https://example.org/three");
+
+    assert.equal(needsWebLookup("What is the latest news about OpenAI?"), true);
+    assert.equal(needsWebLookup("Who won the match yesterday?"), true);
+    assert.equal(needsWebLookup("Sum up https://example.org/one for me"), true);
+    assert.equal(needsWebLookup("Write a haiku about rain."), false);
+    assert.equal(needsWebLookup("What is 12 * 12?"), false);
+    assert.deepEqual(extractUrls("Read https://example.org/a?b=1, then tell me."), ["https://example.org/a?b=1"]);
+    assert.equal(queryFromMessage("What is the latest AI news today?"), "latest AI news today");
+
+    const rss = "<rss><channel><item><title><![CDATA[Ocean ships 1.8]]></title><link>https://example.org/rss-one</link>" +
+      "<description>Live web search for everyone &amp; more.</description></item></channel></rss>";
+    const bing = parseBingRss(rss, 5);
+    assert.equal(bing.length, 1);
+    assert.equal(bing[0].source, "bing");
+    assert.equal(bing[0].title, "Ocean ships 1.8");
+    assert.equal(bing[0].url, "https://example.org/rss-one");
+    assert.equal(bing[0].snippet, "Live web search for everyone & more.");
+
+    const filler = "Real article sentence with substance. ".repeat(20);
+    const page = htmlToText("<body><nav>Menu junk</nav><main><p>" + filler + "</p></main><footer>Footer junk</footer></body>");
+    assert.match(page, /Real article sentence/);
+    assert.equal(page.includes("Menu junk"), false);
+    assert.equal(page.includes("Footer junk"), false);
+  });
+
+  test("a configured search provider is used first and repeat searches are cached", async () => {
+    const seen = [];
+    let hits = 0;
+    const mock = await startMock((req, res) => {
+      const url = new URL(req.url, "http://mock");
+      hits += 1;
+      seen.push({ path: url.pathname, q: url.searchParams.get("q"), token: req.headers["x-subscription-token"] });
+      json(res, 200, { web: { results: [{ title: "Ocean search result", url: "https://example.org/result", description: "A keyed result." }] } });
+    });
+    clearWebCache();
+    const previous = { key: process.env.BRAVE_SEARCH_API_KEY, url: process.env.BRAVE_SEARCH_URL, order: process.env.OCEAN_SEARCH_PROVIDER };
+    process.env.BRAVE_SEARCH_API_KEY = "test-brave-key";
+    process.env.BRAVE_SEARCH_URL = mock.url + "/search";
+    try {
+      const first = await webSearch("ocean web access test", { limit: 3 });
+      assert.equal(first.source, "brave");
+      assert.equal(first.results[0].url, "https://example.org/result");
+      assert.equal(seen[0].token, "test-brave-key");
+      assert.equal(seen[0].q, "ocean web access test");
+      assert.equal(seen[0].path, "/search");
+
+      const second = await webSearch("ocean web access test", { limit: 3 });
+      assert.equal(second.cached, true);
+      assert.equal(hits, 1);
+    } finally {
+      if (previous.key === undefined) delete process.env.BRAVE_SEARCH_API_KEY;
+      else process.env.BRAVE_SEARCH_API_KEY = previous.key;
+      if (previous.url === undefined) delete process.env.BRAVE_SEARCH_URL;
+      else process.env.BRAVE_SEARCH_URL = previous.url;
+      if (previous.order === undefined) delete process.env.OCEAN_SEARCH_PROVIDER;
+      else process.env.OCEAN_SEARCH_PROVIDER = previous.order;
+      clearWebCache();
+      await new Promise((resolve) => mock.instance.close(resolve));
+    }
+  });
+
+  test("chat uses the live web automatically when needed, and web: false turns it off", async () => {
+    let hits = 0;
+    const mock = await startMock((req, res) => {
+      hits += 1;
+      json(res, 200, { web: { results: [{ title: "Ocean Live", url: "https://example.org/live", description: "Live fact 42 from the web." }] } });
+    });
+    clearWebCache();
+    const previous = {
+      key: process.env.BRAVE_SEARCH_API_KEY,
+      url: process.env.BRAVE_SEARCH_URL,
+      auto: process.env.OCEAN_WEB_AUTO,
+      config: app.config.web,
+    };
+    process.env.BRAVE_SEARCH_API_KEY = "test-brave-chat";
+    process.env.BRAVE_SEARCH_URL = mock.url + "/search";
+    delete process.env.OCEAN_WEB_AUTO;
+    app.config.web = { auto: true, timeoutMs: 4000 };
+    try {
+      const asked = "What is the latest Ocean AI news " + Date.now() + "?";
+      const beforeAuto = openAIState.calls.length;
+      const auto = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", messages: [{ role: "user", content: asked }] },
+      });
+      assert.equal(auto.response.status, 200);
+      assert.match(String(auto.response.headers.get("x-ocean-web") || ""), /^auto:brave:1$/);
+      const autoSent = openAIState.calls[beforeAuto].body.messages;
+      assert.match(String(autoSent[0].content), /Live web evidence/);
+      assert.match(String(autoSent[0].content), /Live fact 42 from the web/);
+
+      const beforeOff = openAIState.calls.length;
+      const off = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", web: false, messages: [{ role: "user", content: asked + " off" }] },
+      });
+      assert.equal(off.response.status, 200);
+      assert.equal(off.response.headers.get("x-ocean-web"), null);
+      assert.equal(String(openAIState.calls[beforeOff].body.messages[0].content).includes("Live web evidence"), false);
+
+      const beforePlain = openAIState.calls.length;
+      const plain = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", messages: [{ role: "user", content: "Write a haiku about rain." }] },
+      });
+      assert.equal(plain.response.status, 200);
+      assert.equal(plain.response.headers.get("x-ocean-web"), null);
+      assert.equal(String(openAIState.calls[beforePlain].body.messages[0].content).includes("Live web evidence"), false);
+
+      const beforeForce = openAIState.calls.length;
+      const forced = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", web: true, messages: [{ role: "user", content: "Tell me about Ocean." }] },
+      });
+      assert.equal(forced.response.status, 200);
+      assert.match(String(forced.response.headers.get("x-ocean-web") || ""), /^brave:1$/);
+      assert.match(String(openAIState.calls[beforeForce].body.messages[0].content), /Live web evidence/);
+      assert.equal(hits, 2);
+
+      openAIState.musePlans.push({ say: "Checked the web.", actions: [], follow_up: "" });
+      const muse = await call("/v1/muse", {
+        method: "POST",
+        body: { message: "What is the latest news about Ocean AI?", device: { platform: "iPhone" } },
+      });
+      assert.equal(muse.response.status, 200);
+      assert.match(String(muse.response.headers.get("x-ocean-web") || ""), /^auto:brave:1$/);
+      const museUpstream = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1);
+      assert.match(String(museUpstream.body.messages[0].content), /Live web evidence/);
+      assert.ok(museUpstream.body.messages.some((message) => String(message.content).includes("Ocean Muse")));
+      assert.equal(hits, 3);
+    } finally {
+      if (previous.key === undefined) delete process.env.BRAVE_SEARCH_API_KEY;
+      else process.env.BRAVE_SEARCH_API_KEY = previous.key;
+      if (previous.url === undefined) delete process.env.BRAVE_SEARCH_URL;
+      else process.env.BRAVE_SEARCH_URL = previous.url;
+      if (previous.auto === undefined) process.env.OCEAN_WEB_AUTO = "off";
+      else process.env.OCEAN_WEB_AUTO = previous.auto;
+      app.config.web = previous.config;
+      clearWebCache();
+      await new Promise((resolve) => mock.instance.close(resolve));
+    }
+  });
+
+  test("built-in lessons and the persona teach Ocean real web endpoints and runnable code", async () => {
+    const stats = await call("/v1/rewards");
+    assert.equal(stats.response.status, 200);
+    assert.ok(stats.payload.policy.lessons.some((lesson) => lesson.id === "seed_web_endpoints"));
+    assert.match(stats.payload.policy.prompt_text, /\/v1\/web\/search/);
+    assert.match(stats.payload.policy.prompt_text, /api\.searchprovider\.com/);
+
+    const before = openAIState.calls.length;
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: { model: "mock-pro", web: false, messages: [{ role: "user", content: "Hello there." }] },
+    });
+    assert.equal(result.response.status, 200);
+    const system = String(openAIState.calls[before].body.messages[0].content);
+    assert.match(system, /Code you write must run as given/);
+    assert.match(system, /api\.searchprovider\.com/);
+    assert.match(system, /\/v1\/web\/search/);
+  });
+
   test("the agent writes and runs code, then reports the real output", async () => {
     const result = await call("/v1/agent", {
       method: "POST",
@@ -2286,7 +2466,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261218a"));
+      assert.ok(html.includes("20261218b"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");

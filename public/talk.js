@@ -21,7 +21,7 @@
     "go longer only when he asks for detail. If something could genuinely hurt him, say it once in one line, then do as asked. " +
     "Use British spelling.";
 
-  var DEFAULT_SETTINGS = { voiceURI: "", rate: 1.0, pitch: 1.0, handsFree: false, speak: true };
+  var DEFAULT_SETTINGS = { voiceURI: "", rate: 1.0, pitch: 1.0, handsFree: false, speak: true, web: true };
 
   var micBtn = $("mic");
   var orbBtn = $("orb-btn");
@@ -52,7 +52,7 @@
   /* ---------------- settings ---------------- */
 
   var settings = (function () {
-    var out = { voiceURI: DEFAULT_SETTINGS.voiceURI, rate: DEFAULT_SETTINGS.rate, pitch: DEFAULT_SETTINGS.pitch, handsFree: DEFAULT_SETTINGS.handsFree, speak: DEFAULT_SETTINGS.speak };
+    var out = { voiceURI: DEFAULT_SETTINGS.voiceURI, rate: DEFAULT_SETTINGS.rate, pitch: DEFAULT_SETTINGS.pitch, handsFree: DEFAULT_SETTINGS.handsFree, speak: DEFAULT_SETTINGS.speak, web: DEFAULT_SETTINGS.web };
     try {
       var raw = localStorage.getItem(VOICE_STORAGE);
       if (!raw) return out;
@@ -62,6 +62,7 @@
       if (typeof parsed.pitch === "number") out.pitch = parsed.pitch;
       if (typeof parsed.handsFree === "boolean") out.handsFree = parsed.handsFree;
       if (typeof parsed.speak === "boolean") out.speak = parsed.speak;
+      if (typeof parsed.web === "boolean") out.web = parsed.web;
     } catch (error) {}
     return out;
   })();
@@ -726,6 +727,7 @@
           intellect: intellect,
           stream: true,
           temperature: 0.8,
+          web: settings.web ? "auto" : false,
           messages: [{ role: "system", content: SYSTEM }].concat(history),
         }),
         signal: controller.signal,
@@ -1060,6 +1062,11 @@
     if (!settings.handsFree) clearTimeout(handsfreeTimer);
   });
 
+  $("web").addEventListener("change", function (event) {
+    settings.web = event.target.checked;
+    saveSettings();
+  });
+
   $("speak").addEventListener("change", function (event) {
     settings.speak = event.target.checked;
     saveSettings();
@@ -1088,6 +1095,7 @@
 
   function syncControls() {
     syncVoiceControls();
+    $("web").checked = settings.web !== false;
     $("handsfree").checked = !!settings.handsFree;
     $("speak").checked = !!settings.speak;
     modelEl.value = model;

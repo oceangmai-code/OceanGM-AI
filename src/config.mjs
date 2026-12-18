@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.7.0";
+export const VERSION = "1.8.0";
 
 export const ALIASES = {
   ocean: {
@@ -161,6 +161,7 @@ const DEFAULT_CONFIG = {
   safety: "BLOCK_NONE",
   intellect: { plannerModel: "superbot-fast", criticModel: "superbot", primaryModel: null, maxRounds: 1, deadlineMs: 90000 },
   media: { imageFallback: true, musicFallback: true, videoFallback: true, fallbackToken: null },
+  web: { auto: true, timeoutMs: 7000 },
   route: "auto",
   concurrency: 8,
   requestTimeoutMs: 180000,
@@ -361,6 +362,11 @@ export function loadConfig() {
   if (process.env.OCEAN_MUSIC_FALLBACK) config.media.musicFallback = parseBool(process.env.OCEAN_MUSIC_FALLBACK, true);
   if (process.env.OCEAN_VIDEO_FALLBACK) config.media.videoFallback = parseBool(process.env.OCEAN_VIDEO_FALLBACK, true);
   if (process.env.OCEAN_POLLINATIONS_TOKEN) config.media.fallbackToken = process.env.OCEAN_POLLINATIONS_TOKEN;
+  if (process.env.OCEAN_WEB_AUTO) config.web.auto = parseBool(process.env.OCEAN_WEB_AUTO, config.web.auto);
+  if (process.env.OCEAN_WEB_TIMEOUT_MS) {
+    const webTimeout = Number(process.env.OCEAN_WEB_TIMEOUT_MS);
+    if (Number.isFinite(webTimeout)) config.web.timeoutMs = Math.max(1000, Math.min(20000, webTimeout));
+  }
 
   config._dir = dir;
   config._file = file;

@@ -38,6 +38,7 @@ const state = {
   attachments: [],
   chatModel: (() => { try { return localStorage.getItem("ocean.play.model") || "ocean"; } catch { return "ocean"; } })(),
   chatIntellect: (() => { try { return localStorage.getItem("ocean.play.intellect") || "auto"; } catch { return "auto"; } })(),
+  chatWeb: (() => { try { return localStorage.getItem("ocean.play.web") !== "0"; } catch { return true; } })(),
   chatTemp: 0.7,
   chatSystem: "You are Ocean, a sharp, direct assistant. Answer the question in the first sentence. No filler. Be warm but concise.",
   toolsDemo: true,
@@ -786,6 +787,7 @@ async function renderPlayground() {
             <span class="tiny muted" id="attach-note">Photos, PDFs, audio, video or documents · 10 MB</span>
             <label>Temp <input type="range" id="chat-temp" class="range" min="0" max="1.5" step="0.1" value="${state.chatTemp}"><span class="mono tiny" id="temp-val">${state.chatTemp.toFixed(1)}</span></label>
             <label class="row" style="gap:6px;cursor:pointer"><span class="switch"><input type="checkbox" id="tools-demo" ${state.toolsDemo ? "checked" : ""}><span></span></span><span>Weather tool</span></label>
+            <label class="row" style="gap:6px;cursor:pointer" title="Let Ocean search the live web when a question needs current facts"><span class="switch"><input type="checkbox" id="web-search" ${state.chatWeb ? "checked" : ""}><span></span></span><span>Web</span></label>
             <button class="btn sm ghost" type="button" id="toggle-system">System prompt</button>
           </div>
           <div class="play-tools">
@@ -887,6 +889,10 @@ async function renderPlayground() {
     state.toolsDemo = event.target.checked;
     const note = $("#intellect-note");
     if (note) note.textContent = (state.chatIntellect === "auto" ? "Adaptive thinks longer on hard questions." : "") + (state.toolsDemo ? " Tools take a single pass." : "");
+  });
+  $("#web-search").addEventListener("change", (event) => {
+    state.chatWeb = event.target.checked;
+    try { localStorage.setItem("ocean.play.web", state.chatWeb ? "1" : "0"); } catch (error) {}
   });
   const intellectSelect = $("#chat-intellect");
   if (intellectSelect) {
@@ -1102,7 +1108,7 @@ function renderMessages() {
   const wrap = $("#messages");
   if (!wrap) return;
   if (!state.chat.length) {
-    wrap.innerHTML = `<div class="msg msg-assistant"><div class="msg-bubble"><p>I am Ocean, running on your own endpoint. Ask me anything.</p><p class="tiny muted">The weather toggle gives me one real function to call. The inspector shows the exact request and response.</p></div></div>`;
+    wrap.innerHTML = `<div class="msg msg-assistant"><div class="msg-bubble"><p>I am Ocean, running on your own endpoint. Ask me anything.</p><p class="tiny muted">The Web toggle lets me search live pages when a question needs current facts. The weather toggle gives me one real function to call. The inspector shows the exact request and response.</p></div></div>`;
     return;
   }
   wrap.innerHTML = state.chat.map((message, index) => {
@@ -1131,6 +1137,7 @@ function renderMessages() {
     if (message.model) meta.push(escapeHtml(message.model));
     if (message.latency) meta.push(message.latency + "ms");
     if (message.usage) meta.push(num(message.usage.total_tokens || 0) + " tok");
+    if (message.web) meta.push("web: " + escapeHtml(message.web));
     if (message.cached) meta.push("cache hit");
     const tools = message.tool_calls?.length
       ? `<div class="msg-meta">${message.tool_calls.map((call) => "→ " + escapeHtml(call.function?.name || "tool") + "(" + escapeHtml(truncate(call.function?.arguments || "", 80)) + ")").join("<br>")}</div>`
@@ -1240,6 +1247,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
     stream: true,
     stream_options: { include_usage: true },
     intellect: state.chatIntellect,
+    web: state.chatWeb ? "auto" : false,
   };
   if (state.toolsDemo) {
     body.tools = [{
@@ -1275,6 +1283,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
 
   try {
     state.currentRequestId = null;
+    state.lastWeb = null;
     await streamChat(body, (event) => {
       if (event.type === "text") {
         assistant.content += event.text;
@@ -1314,6 +1323,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
     assistant.usage = usage;
     assistant.latency = Date.now() - started;
     assistant.model = state.chatModel;
+    if (state.lastWeb) assistant.web = state.lastWeb;
     if (reasoning) assistant.reasoning = reasoning;
     state.lastResponse = {
       model: state.chatModel,
@@ -1387,6 +1397,7 @@ async function streamChat(body, onEvent) {
     throw new ApiError(payload?.error?.message || "HTTP " + response.status, response.status, payload);
   }
   state.currentRequestId = response.headers.get("x-request-id") || null;
+  state.lastWeb = response.headers.get("x-ocean-web") || null;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -2019,7 +2030,7 @@ function renderDocs() {
     <div class="grid-2">
       <section class="card">
         <div class="card-head"><div><h2 class="card-title">Quickstart</h2><p class="card-sub">The same request in four dialects.</p></div></div>
-        <div class="snippet-tabs">${Object.keys(snippets).map((tab) => `<button class="snippet-tab ${tab === state.docsTab ? "active" : ""}" data-docs-tab="${tab}">${tab}</button>`).join("")}</div>
+        <div class="snippet-tabs">${Object.keys(snippets).map((tab) => `<button class="snippet-tab ${tab === state.docsTab ? "active" : ""}" data-docs-tab="${tab}">${tab === "python-web" ? "python · web" : tab}</button>`).join("")}</div>
         <div class="snippet-wrap"><button class="btn sm ghost copy-chip" data-copy-text="${escapeHtml(active)}">Copy</button><pre class="code">${escapeHtml(active)}</pre></div>
       </section>
       <section class="card">
@@ -2033,6 +2044,7 @@ function renderDocs() {
         <div class="check-row"><span>Speech and music</span><span class="badge ${state.status?.capabilities?.speech ? "ok" : "warn"}">${state.status?.capabilities?.speech ? "yes" : "needs a key"}</span></div>
         <div class="check-row"><span>Files (PDF, Word, Excel, slides, CSV, ZIP)</span><span class="badge ok">yes</span></div>
         <div class="check-row"><span>JSON object + JSON schema</span><span class="badge ok">yes</span></div>
+        <div class="check-row"><span>Live web search and page reading</span><span class="badge ok">auto · citations</span></div>
         <div class="check-row"><span>Intellect engine (auto, deep, max)</span><span class="badge ok">adaptive</span></div>
         <div class="check-row"><span>Reasoning effort</span><span class="badge ok">Gemini thinking levels</span></div>
         <div class="check-row"><span>Embeddings</span><span class="badge ${state.status?.capabilities?.embeddings ? "ok" : "warn"}">${state.status?.capabilities?.embeddings ? "yes" : "needs Gemini key"}</span></div>
@@ -2065,7 +2077,9 @@ function renderDocs() {
       <div class="card-head"><div><h2 class="card-title">Endpoints</h2><p class="card-sub">Everything is bearer-authenticated except the status endpoints.</p></div></div>
       ${endpointRow("POST", "/v1/files", "Upload a photo, PDF, audio, video or document, up to 10 MB.")}
       ${endpointRow("GET", "/v1/files/:id/content", "Download the bytes of an uploaded file.")}
-      ${endpointRow("POST", "/v1/chat/completions", "OpenAI-compatible chat, streaming, tools, vision, JSON schema.")}
+      ${endpointRow("POST", "/v1/chat/completions", "OpenAI-compatible chat, streaming, tools, vision, JSON schema. web: true or auto adds live web evidence.")}
+      ${endpointRow("POST", "/v1/web/search", "Search the live web. Keyless DuckDuckGo, Bing, Google News and Wikipedia, or a keyed Brave, Tavily or Serper provider.")}
+      ${endpointRow("POST", "/v1/web/fetch", "Read a public web page as plain text with its title and links.")}
       ${endpointRow("POST", "/v1/generate", "One-shot prompt to text. A smaller native shape.")}
       ${endpointRow("POST", "/v1/images/generations", "Text to image, and image edits. Returns a file id and a signed URL.")}
       ${endpointRow("POST", "/v1/audio/speech", "Text to speech. Returns audio/wav bytes, or JSON with a URL when format is json.")}
@@ -2165,6 +2179,36 @@ response = client.chat.completions.create(
     messages=[{"role": "user", "content": "Hello, Ocean."}]
 )
 print(response.choices[0].message.content)`,
+    "python-web": `import json, urllib.error, urllib.request
+
+BASE = "${base}"
+KEY = "ocn_live_your_key"
+
+def search_web(query, api_key=KEY, limit=5):
+    request = urllib.request.Request(
+        BASE + "/web/search",
+        data=json.dumps({"query": query, "limit": limit}).encode("utf-8"),
+        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError("Ocean web search failed: HTTP %s" % error.code) from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise RuntimeError("Ocean web search unreachable: %s" % error) from error
+    return payload.get("results", [])
+
+def format_context(results, max_chars=4000):
+    parts = [
+        "[%d] %s (%s)\\n%s" % (i, item.get("title", ""), item.get("url", ""), item.get("snippet", ""))
+        for i, item in enumerate(results, 1)
+        if item.get("snippet") or item.get("title")
+    ]
+    return "\\n\\n".join(parts)[:max_chars]
+
+print(format_context(search_web("latest AI news")))`,
     files: `# 1. Upload a photo, PDF, audio clip, video or document (max 10 MB)
 curl ${base}/files \\
   -H "Authorization: Bearer ocn_live_your_key" \\

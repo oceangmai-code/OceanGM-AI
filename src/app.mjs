@@ -49,7 +49,7 @@ import { RewardStore, datasetJsonl } from "./rewards.mjs";
 import { RouteLearner } from "./routing.mjs";
 import { PLANS, WaitlistStore, createCheckoutSession, normalizePlan, planLimits, publicPlans } from "./plans.mjs";
 import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChord } from "./music.mjs";
-import { WEB_SYSTEM, fetchWebPage, webEvidence, webResearch, webSearch } from "./web.mjs";
+import { WEB_SYSTEM, autoWebLookup, fetchWebPage, needsWebLookup, webEvidence, webResearch, webSearch } from "./web.mjs";
 import { agentFilePath, runAgent } from "./agent.mjs";
 import { deliberate } from "./deliberate.mjs";
 import {
@@ -457,20 +457,27 @@ class App {
       body.messages = [{ role: "system", content: MUSIC_SYSTEM }, ...body.messages];
       ctx.res.setHeader("x-ocean-music", "on");
     }
-    if (body.web) {
-      const query = typeof body.web === "object" && body.web.query
-        ? String(body.web.query).slice(0, 500)
+    const webSetting = body.web;
+    const webString = typeof webSetting === "string" ? webSetting.trim().toLowerCase() : "";
+    const webDisabled = webSetting === false || webSetting === 0 || (webString !== "" && /^(false|off|no|none|0)$/.test(webString));
+    const webExplicit = Boolean(webSetting) && !webDisabled && webString !== "auto";
+    const webAuto = webString === "auto" || (this.config.web?.auto !== false && !/^(off|false|0|no)$/i.test(String(process.env.OCEAN_WEB_AUTO ?? "").trim()));
+    if (!webDisabled && (webExplicit || webAuto)) {
+      const query = typeof webSetting === "object" && webSetting.query
+        ? String(webSetting.query).slice(0, 500)
         : lastUserText(body.messages);
-      if (query) {
+      if (query && (webExplicit || needsWebLookup(query))) {
         try {
-          const research = await webResearch(query, { limit: 6, read: 1, maxChars: 4000 });
-          if (research.search.results.length) {
+          const research = webExplicit
+            ? await webResearch(query, { limit: 6, read: 1, maxChars: 4000, deadlineMs: 15000 })
+            : await autoWebLookup(query, { deadlineMs: this.config.web?.timeoutMs || 7000, limit: 5, maxChars: 3000 });
+          if (research && research.search?.results?.length) {
             body.messages = [
               { role: "system", content: WEB_SYSTEM + "\n\n" + webEvidence(research, { maxChars: 3500 }) },
               ...body.messages,
             ];
             ctx.web = { query, source: research.search.source, results: research.search.results.length, fetched_at: research.search.fetched_at };
-            ctx.res.setHeader("x-ocean-web", research.search.source + ":" + research.search.results.length);
+            ctx.res.setHeader("x-ocean-web", (webExplicit ? "" : "auto:") + research.search.source + ":" + research.search.results.length);
           }
         } catch (error) {
           log("warn", "web lookup failed", { error: error?.message || String(error) });
@@ -1833,7 +1840,7 @@ class App {
     if (!query) throw new HttpError(400, "query is required", { code: "missing_query", param: "query" });
     this.checkQuota(ctx.record);
     try {
-      const result = await webSearch(query, { limit: body.limit });
+      const result = await webSearch(query, { limit: body.limit, provider: body.provider });
       sendJson(ctx.res, 200, { object: "ocean.web_search", ...result, ocean: { request_id: ctx.requestId } });
     } catch (error) {
       throw new HttpError(400, error?.message || "That search failed.", { code: "web_search_failed" });
@@ -2150,6 +2157,23 @@ class App {
       messages.push({ role: "user", content: [{ type: "text", text: message }, part] });
     } else {
       messages.push({ role: "user", content: message });
+    }
+
+    const webSetting = body.web;
+    const webDisabled = webSetting === false || webSetting === 0 || (typeof webSetting === "string" && /^(false|off|no|none|0)$/i.test(webSetting.trim()));
+    const webAuto = webSetting === true || (typeof webSetting === "string" && webSetting.trim().toLowerCase() === "auto") ||
+      (this.config.web?.auto !== false && !/^(off|false|0|no)$/i.test(String(process.env.OCEAN_WEB_AUTO ?? "").trim()));
+    if (!webDisabled && webAuto && (webSetting === true || needsWebLookup(message))) {
+      try {
+        const research = await autoWebLookup(message, { deadlineMs: this.config.web?.timeoutMs || 7000, limit: 4, maxChars: 2500 });
+        if (research?.search?.results?.length) {
+          messages.unshift({ role: "system", content: WEB_SYSTEM + "\n\n" + webEvidence(research, { maxChars: 2500 }) });
+          ctx.res.setHeader("x-ocean-web", "auto:" + research.search.source + ":" + research.search.results.length);
+        }
+      } catch (error) {
+        log("warn", "muse web lookup failed", { error: error?.message || String(error) });
+        ctx.res.setHeader("x-ocean-web", "unavailable");
+      }
     }
 
     let text;

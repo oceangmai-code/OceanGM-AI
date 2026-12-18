@@ -19,6 +19,37 @@ const MAX_RECORDS = 5000;
 const MAX_LESSONS = 200;
 const MAX_PROMPT_CHARS = 1800;
 export const LESSON_KINDS = ["preference", "correction", "style", "fact", "avoid"];
+const SEED_VERSION = 2;
+
+/**
+ * Built-in lessons that ship with Ocean so a fresh deployment already knows
+ * how to use her own web access and how to write code that runs. They are
+ * added once (seedVersion), appear in Train, and can be removed like any other
+ * lesson; removing one does not bring it back on the next boot.
+ */
+export const SEED_LESSONS = [
+  {
+    id: "seed_web_endpoints",
+    instruction: "When writing code that fetches from the web, call real endpoints. Ocean's own are POST /v1/web/search with {\"query\": ...} and POST /v1/web/fetch with {\"url\": ...} (base https://oceangm-ai.onrender.com/v1, Authorization: Bearer <Ocean API key>). Never invent a placeholder host such as api.searchprovider.com.",
+    kind: "correction",
+    source: "builtin",
+    createdAt: "2026-12-18T00:00:00.000Z",
+  },
+  {
+    id: "seed_code_quality",
+    instruction: "Code you write must run as given: a timeout on every network call, explicit handling of non-2xx responses and invalid JSON, a clear error for a missing key, and no silent empty return when a request fails.",
+    kind: "preference",
+    source: "builtin",
+    createdAt: "2026-12-18T00:00:00.000Z",
+  },
+  {
+    id: "seed_ocean_web",
+    instruction: "Ocean has live web access: POST /v1/web/search, POST /v1/web/fetch, and web: true or web: \"auto\" on /v1/chat/completions. Cite result URLs and never say you cannot browse the web.",
+    kind: "fact",
+    source: "builtin",
+    createdAt: "2026-12-18T00:00:00.000Z",
+  },
+];
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -136,11 +167,32 @@ export class RewardStore {
     } catch (error) {
       if (error.code !== "ENOENT") log("warn", "rewards log is unreadable; starting fresh", { error: error.message });
     }
+    let savedLessons = null;
     try {
-      const saved = JSON.parse(fs.readFileSync(this.lessonsFile, "utf8"));
-      if (Array.isArray(saved?.lessons)) this.lessons = saved.lessons.filter((lesson) => lesson && typeof lesson.instruction === "string");
+      savedLessons = JSON.parse(fs.readFileSync(this.lessonsFile, "utf8"));
+      if (Array.isArray(savedLessons?.lessons)) this.lessons = savedLessons.lessons.filter((lesson) => lesson && typeof lesson.instruction === "string");
     } catch (error) {
       if (error.code !== "ENOENT") log("warn", "teaching file is unreadable; starting fresh", { error: error.message });
+    }
+    if (Number(savedLessons?.seedVersion || 0) < SEED_VERSION) {
+      let added = false;
+      for (const seed of SEED_LESSONS) {
+        const exists = this.lessons.some((lesson) =>
+          lesson.id === seed.id || lesson.instruction.toLowerCase() === seed.instruction.toLowerCase()
+        );
+        if (!exists) {
+          this.lessons.push({ ...seed });
+          added = true;
+        }
+      }
+      if (added) this._persist();
+      else {
+        try {
+          this._writeAtomic(this.lessonsFile, JSON.stringify({ version: 1, seedVersion: SEED_VERSION, lessons: this.lessons }, null, 2) + "\n");
+        } catch (error) {
+          log("warn", "could not save reward data", { error: error.message });
+        }
+      }
     }
     try {
       const snapshot = JSON.parse(fs.readFileSync(this.snapshotFile, "utf8"));
@@ -158,7 +210,7 @@ export class RewardStore {
   _persist() {
     try {
       this._writeAtomic(this.file, this.records.map((record) => JSON.stringify(record)).join("\n") + (this.records.length ? "\n" : ""));
-      this._writeAtomic(this.lessonsFile, JSON.stringify({ version: 1, lessons: this.lessons }, null, 2) + "\n");
+      this._writeAtomic(this.lessonsFile, JSON.stringify({ version: 1, seedVersion: SEED_VERSION, lessons: this.lessons }, null, 2) + "\n");
     } catch (error) {
       log("warn", "could not save reward data", { error: error.message });
     }

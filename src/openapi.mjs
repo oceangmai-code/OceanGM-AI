@@ -505,7 +505,7 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
           operationId: "webSearch",
           requestBody: {
             required: true,
-            content: { "application/json": { schema: { type: "object", required: ["query"], properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 20, default: 8 } } } } },
+            content: { "application/json": { schema: { type: "object", required: ["query"], properties: { query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 20, default: 8 }, provider: { type: "string", enum: ["brave", "tavily", "serper", "duckduckgo", "bing", "wikipedia"], description: "Optional preference. Keyed providers need their env key (BRAVE_SEARCH_API_KEY, TAVILY_API_KEY or SERPER_API_KEY); keyless sources race DuckDuckGo and Bing and fall back to Google News and Wikipedia." } } } } },
           },
           responses: { 200: { description: "Ranked results with titles, URLs and snippets." }, 400: { $ref: "#/components/responses/BadRequest" } },
         },
@@ -1042,6 +1042,10 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
               type: "array",
               items: { type: "string" },
               description: "Model aliases to try if the primary upstream fails.",
+            },
+            web: {
+              oneOf: [{ type: "boolean" }, { type: "string", enum: ["auto", "off"] }, { type: "object", properties: { query: { type: "string" } } }],
+              description: "Live web access. true searches before answering; false skips; auto (the default) searches only when the question needs current facts or contains a URL. Results arrive as evidence in the system prompt and are reported in the x-ocean-web header.",
             },
           },
         },

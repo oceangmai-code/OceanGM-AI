@@ -453,11 +453,47 @@ The Studio's **Theory lab** shows every diatonic chord in any key, spelled corre
 
 ### Live web
 
-Ocean searches without any third-party key: DuckDuckGo Lite first, Bing second, Google News RSS third and Wikipedia last. Sponsored redirects are filtered out. Page reads go through `fetchPublicUrl`, which refuses loopback, private networks and redirects into them, caps the body at 5 MB and strips scripts and styles.
+Ocean searches without any third-party key and uses a keyed provider first when one is configured. Set `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY` or `SERPER_API_KEY` (optionally pick the order with `OCEAN_SEARCH_PROVIDER=brave,tavily,serper`). Without a key she races DuckDuckGo Lite and Bing in parallel, then falls back to Google News RSS and Wikipedia. Sponsored redirects are filtered out, searches and page reads are cached briefly in memory, and pages are trimmed to their `<main>` or `<article>` content when one is present. Page reads go through `fetchPublicUrl`, which refuses loopback, private networks and redirects into them, caps the body at 5 MB and strips scripts and styles.
 
-- `POST /v1/web/search` with `{ "query": "...", "limit": 8 }` returns titles, URLs and snippets.
+- `POST /v1/web/search` with `{ "query": "...", "limit": 8, "provider"?: "brave" }` returns titles, URLs and snippets.
 - `POST /v1/web/fetch` with `{ "url": "https://..." }` returns the title, plain text and links.
-- Add `"web": true` to any `/v1/chat/completions` request. Ocean searches the last user message, reads the top page, injects the evidence as a system message, and answers with citations. The response carries `x-ocean-web: <source>:<count>`.
+- **Chat uses the web automatically.** On `/v1/chat/completions`, `"web": true` always searches first; `"web": false` skips; the default (or `"web": "auto"`) searches only when the question looks time-sensitive or contains a URL. Ocean reads the top page, injects the evidence as a system message, and answers with citations. The response carries `x-ocean-web: auto:<source>:<count>` or `<source>:<count>` for a forced search. Turn the default off with `OCEAN_WEB_AUTO=off`; the deadline is `OCEAN_WEB_TIMEOUT_MS` (default 7000 ms).
+- The console Playground has a **Web** toggle and Talk has a **Web search** switch. `GET/POST /v1/web/*` needs a valid Ocean key.
+
+Calling her own web search from Python (standard library only, no placeholder host):
+
+```python
+import json, urllib.error, urllib.request
+
+BASE = "https://oceangm-ai.onrender.com/v1"
+KEY = "ocn_live_your_key"
+
+def search_web(query, api_key=KEY, limit=5):
+    request = urllib.request.Request(
+        BASE + "/web/search",
+        data=json.dumps({"query": query, "limit": limit}).encode("utf-8"),
+        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        raise RuntimeError("Ocean web search failed: HTTP %s" % error.code) from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        raise RuntimeError("Ocean web search unreachable: %s" % error) from error
+    return payload.get("results", [])
+
+def format_context(results, max_chars=4000):
+    parts = [
+        "[%d] %s (%s)\n%s" % (i, item.get("title", ""), item.get("url", ""), item.get("snippet", ""))
+        for i, item in enumerate(results, 1)
+        if item.get("snippet") or item.get("title")
+    ]
+    return "\n\n".join(parts)[:max_chars]
+```
+
+Ocean also carries built-in teaching lessons for this: use real endpoints, put a timeout and explicit error handling on every network call, and never invent a placeholder API host. They are visible and removable in **Train → Lessons**.
 
 ### Agent
 
