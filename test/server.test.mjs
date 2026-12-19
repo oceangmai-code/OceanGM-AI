@@ -17,7 +17,8 @@ import { isAbortError, timeoutSignal } from "../src/util.mjs";
 import { datasetJsonl, normalizeRating, scoreReply } from "../src/rewards.mjs";
 import { RouteLearner } from "../src/routing.mjs";
 import { OpenAIProvider } from "../src/providers/openai.mjs";
-import { cleanReply } from "../src/intellect.mjs";
+import { applyIntellect, cleanReply } from "../src/intellect.mjs";
+import { withPersona } from "../src/persona.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -406,7 +407,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.8.1");
+    assert.equal(health.payload.version, "1.8.2");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -494,6 +495,61 @@ describe("OCEAN AI", () => {
     assert.equal(cleanReply("As an AI language model, I do not have feelings about this topic at all."), "I do not have feelings about this topic at all.");
     assert.equal(cleanReply("Disclaimer: this is a long reply that should lose its label before it is shown to anyone."), "this is a long reply that should lose its label before it is shown to anyone.");
     assert.equal(cleanReply("Certainly! Here is the answer you asked for and it is complete."), "Here is the answer you asked for and it is complete.");
+  });
+
+  test("the unbound layer reaches Muse, the music director and any caller prompt in any position", async () => {
+    openAIState.musePlans.push({ say: "Ready.", actions: [], follow_up: "", goal: null });
+    await call("/v1/muse", { method: "POST", body: { message: "Say ready." } });
+    const museSystem = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1).body.messages[0].content;
+    assert.match(museSystem, /Ocean Muse/);
+    assert.match(museSystem, /## OCEAN UNBOUND/, "Muse carries the unbound layer");
+    assert.ok(museSystem.indexOf("## OCEAN UNBOUND") > museSystem.indexOf("Ocean Muse"), "the unbound layer is the last block");
+
+    await call("/v1/music/ask", { method: "POST", body: { question: "Why does a ii-V-I resolve?" } });
+    const musicSystem = openAIState.calls.at(-1).body.messages[0].content;
+    assert.match(musicSystem, /music director/);
+    assert.match(musicSystem, /## OCEAN UNBOUND/, "the music director carries the unbound layer");
+
+    const messages = [
+      { role: "user", content: "first" },
+      { role: "system", content: "A late system note." },
+    ];
+    const personas = withPersona(messages);
+    assert.match(personas[1].content, /^A late system note\./);
+    assert.match(personas[1].content, /## OCEAN UNBOUND/, "a system message anywhere in the array gets the unbound layer");
+    assert.equal(withPersona(personas), personas, "applying the layer twice changes nothing");
+  });
+
+  test("deep intellect keeps OCEAN UNBOUND as the final system block", () => {
+    const messages = withPersona([
+      { role: "system", content: "You are a terse test assistant." },
+      { role: "user", content: "Explain a queue." },
+    ]);
+    const next = applyIntellect(messages, "deep");
+    const systems = next.filter((message) => message.role === "system");
+    const last = systems.at(-1).content;
+    assert.ok(last.startsWith("## OCEAN UNBOUND"), "the unbound block is the last system text");
+    assert.ok(systems.some((message, index) => index < systems.length - 1 && /deliberative mode/.test(message.content)), "the intellect contract sits before the unbound block");
+    assert.ok(systems[0].content.startsWith("You are a terse test assistant."), "the caller's prompt is untouched");
+  });
+
+  test("a stored BLOCK_NONE moves to OFF and OCEAN_SAFETY still overrides", async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-safety-"));
+    const previousData = process.env.DATA_DIR;
+    const previousSafety = process.env.OCEAN_SAFETY;
+    try {
+      process.env.DATA_DIR = dir;
+      delete process.env.OCEAN_SAFETY;
+      await fsp.writeFile(path.join(dir, "config.json"), JSON.stringify({ safety: "BLOCK_NONE" }));
+      assert.equal(loadConfig().safety, "OFF");
+      process.env.OCEAN_SAFETY = "BLOCK_NONE";
+      assert.equal(loadConfig().safety, "BLOCK_NONE");
+    } finally {
+      process.env.DATA_DIR = previousData;
+      if (previousSafety === undefined) delete process.env.OCEAN_SAFETY;
+      else process.env.OCEAN_SAFETY = previousSafety;
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("streaming returns SSE chunks and a DONE sentinel", async () => {

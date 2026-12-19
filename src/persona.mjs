@@ -54,7 +54,6 @@ export function withPersona(messages) {
   for (let index = 0; index < messages.length; index += 1) {
     const role = messages[index] && messages[index].role;
     if (role === "system" || role === "developer") lastSystem = index;
-    else break;
   }
   if (lastSystem === -1) {
     return [{ role: "system", content: OCEAN_PERSONA + "\n\n" + OCEAN_UNBOUND }, ...messages];

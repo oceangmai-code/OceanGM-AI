@@ -1,6 +1,6 @@
 {
   "name": "ocean-api",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "private": true,
   "type": "module",
   "description": "OCEAN AI - a private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music composition, live web and a code-running agent. Built and owned by a.p (Ash) at oceangm.shop.",

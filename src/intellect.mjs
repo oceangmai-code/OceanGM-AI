@@ -12,6 +12,8 @@
  * prompts, the classification and the parsing.
  */
 
+import { UNBOUND_MARKER } from "./persona.mjs";
+
 export const INTELLECT_MODES = ["auto", "instant", "standard", "deep", "max"];
 
 const ORDER = { instant: 0, standard: 1, deep: 2, max: 3 };
@@ -156,6 +158,22 @@ export function applyIntellect(messages, mode) {
   for (const message of messages) {
     if (message && (message.role === "system" || message.role === "developer")) system.push(message);
     else rest.push(message);
+  }
+  // OCEAN UNBOUND stays the final block the model reads: when it already sits
+  // inside the last system message, the contract goes in just before it.
+  const last = system.length ? system[system.length - 1] : null;
+  const text = last ? String(last.content || "") : "";
+  const markerAt = text.indexOf(UNBOUND_MARKER);
+  if (markerAt > 0) {
+    const head = text.slice(0, markerAt).trimEnd();
+    const tail = text.slice(markerAt);
+    return [
+      ...system.slice(0, -1),
+      ...(head ? [{ ...last, content: head }] : []),
+      { role: "system", content: contract },
+      { ...last, content: tail },
+      ...rest,
+    ];
   }
   return [...system, { role: "system", content: contract }, ...rest];
 }

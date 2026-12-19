@@ -623,6 +623,9 @@ class App {
   }
 
   async completeChat(ctx, { body, requested, plan, record = true, allowCache = true }) {
+    // Every model call funnels through here, so the unbound layer lands on
+    // Muse, music, the agent and generated documents too, not just chat.
+    if (Array.isArray(body.messages)) body = { ...body, messages: withPersona(body.messages) };
     const cacheKey = this.cache.key(body, requested);
     const cacheable = this.isCacheable(ctx, body, allowCache) && !body.stream;
     if (cacheable) {

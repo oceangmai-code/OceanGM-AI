@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.8.1";
+export const VERSION = "1.8.2";
 
 export const ALIASES = {
   ocean: {
@@ -333,6 +333,10 @@ export function loadConfig() {
   for (const [id, defaults] of Object.entries(DEFAULT_CONFIG.providers)) {
     config.providers[id] = deepMerge(defaults, config.providers[id] || {});
   }
+  // Older builds wrote the provider default BLOCK_NONE into config.json, which
+  // still lets Gemini filter. It was never a user choice, so an existing store
+  // carrying it is moved to OFF; OCEAN_SAFETY below still overrides either way.
+  if (!stored || !stored.safety || stored.safety === "BLOCK_NONE") config.safety = "OFF";
 
   if (process.env.SUPERBOT_RELAY_URL) config.providers.relay.baseUrl = process.env.SUPERBOT_RELAY_URL;
   if (process.env.OPENAI_BASE_URL) config.providers.openai.baseUrl = process.env.OPENAI_BASE_URL;
