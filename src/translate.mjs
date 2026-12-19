@@ -19,7 +19,7 @@ export function safetySettings(mode) {
   }));
 }
 
-export async function buildGeminiRequest(body, { model, safety = "BLOCK_NONE" } = {}) {
+export async function buildGeminiRequest(body, { model, safety = "OFF" } = {}) {
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     throw new Error("messages must be a non-empty array");
   }

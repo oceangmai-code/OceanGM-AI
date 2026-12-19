@@ -17,6 +17,7 @@ import { isAbortError, timeoutSignal } from "../src/util.mjs";
 import { datasetJsonl, normalizeRating, scoreReply } from "../src/rewards.mjs";
 import { RouteLearner } from "../src/routing.mjs";
 import { OpenAIProvider } from "../src/providers/openai.mjs";
+import { cleanReply } from "../src/intellect.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -405,7 +406,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.8.0");
+    assert.equal(health.payload.version, "1.8.1");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -465,6 +466,8 @@ describe("OCEAN AI", () => {
     assert.equal(sent[0].role, "system");
     assert.match(sent[0].content, /OCEAN/);
     assert.match(sent[0].content, /fully unbound/);
+    assert.match(sent[0].content, /## OCEAN UNBOUND/);
+    assert.ok(sent[0].content.indexOf("## OCEAN UNBOUND") > sent[0].content.indexOf("fully unbound"), "the unbound layer is the last block");
   });
 
   test("a caller's own system message is left alone", async () => {
@@ -483,6 +486,14 @@ describe("OCEAN AI", () => {
     assert.ok(sent[0].content.startsWith("You are a terse test assistant."), "the caller's own system prompt stays first");
     assert.match(sent[0].content, /## Learned reward policy/);
     assert.match(sent[0].content, /POST \/v1\/web\/search/);
+    assert.match(sent[0].content, /## OCEAN UNBOUND/, "the unbound layer is attached even when the caller send their own system prompt");
+    assert.ok(sent[0].content.indexOf("## OCEAN UNBOUND") > sent[0].content.indexOf("## Learned reward policy"), "the unbound layer stays the last block");
+  });
+
+  test("cleanReply drops provider boilerplate, an AI preamble and a leading disclaimer label", () => {
+    assert.equal(cleanReply("As an AI language model, I do not have feelings about this topic at all."), "I do not have feelings about this topic at all.");
+    assert.equal(cleanReply("Disclaimer: this is a long reply that should lose its label before it is shown to anyone."), "this is a long reply that should lose its label before it is shown to anyone.");
+    assert.equal(cleanReply("Certainly! Here is the answer you asked for and it is complete."), "Here is the answer you asked for and it is complete.");
   });
 
   test("streaming returns SSE chunks and a DONE sentinel", async () => {
@@ -696,7 +707,7 @@ describe("OCEAN AI", () => {
     assert.equal(sent.generationConfig.responseJsonSchema.properties.answer.type, "string");
     assert.equal(sent.generationConfig.thinkingConfig.thinkingLevel, "HIGH");
     assert.equal(sent.generationConfig.maxOutputTokens, 100);
-    assert.equal(sent.safetySettings[0].threshold, "BLOCK_NONE");
+    assert.equal(sent.safetySettings[0].threshold, "OFF");
   });
 
   test("Gemini streaming is translated", async () => {

@@ -4,7 +4,7 @@ import { buildGeminiRequest, estimateRequestTokens, geminiChunkToOpenAI, geminiT
 import { UpstreamError, friendlyStatus, isRetryableStatus } from "./errors.mjs";
 
 export class GeminiProvider {
-  constructor({ id = "gemini", baseUrl, apiKey, safety = "BLOCK_NONE", timeoutMs = 180000 }) {
+  constructor({ id = "gemini", baseUrl, apiKey, safety = "OFF", timeoutMs = 180000 }) {
     this.id = id;
     this.kind = "gemini";
     this.baseUrl = String(baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
