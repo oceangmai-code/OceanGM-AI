@@ -40,7 +40,7 @@ import {
   uuid,
 } from "./util.mjs";
 import { openApiSpec } from "./openapi.mjs";
-import { FileStore, MAX_FILE_BYTES, parseDataUri, parseMultipart, publicFile } from "./files.mjs";
+import { FileStore, MAX_FILE_BYTES, MAX_MEDIA_SECONDS, parseDataUri, parseMultipart, publicFile } from "./files.mjs";
 import { DOCUMENT_FORMATS, buildDocument, normalizeFormat, safeFilename } from "./documents.mjs";
 import { renderComposition, renderMusic } from "./synth.mjs";
 import { buildMuseSystem, normalizeMusePlan, publicMusePlan, sanitizeDevice } from "./muse.mjs";
@@ -50,7 +50,7 @@ import { RouteLearner } from "./routing.mjs";
 import { PLANS, WaitlistStore, createCheckoutSession, normalizePlan, planLimits, publicPlans } from "./plans.mjs";
 import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChord } from "./music.mjs";
 import { WEB_SYSTEM, autoWebLookup, fetchWebPage, needsWebLookup, webEvidence, webResearch, webSearch } from "./web.mjs";
-import { agentFilePath, runAgent } from "./agent.mjs";
+import { agentFilePath, deleteWorkspaceFile, runAgent, workspaceFiles } from "./agent.mjs";
 import { deliberate } from "./deliberate.mjs";
 import {
   applyIntellect,
@@ -176,7 +176,9 @@ class App {
       { method: "POST", path: "/v1/web/search", auth: true, body: true, handler: this.webSearchRoute },
       { method: "POST", path: "/v1/web/fetch", auth: true, body: true, handler: this.webFetchRoute },
       { method: "POST", path: "/v1/agent", auth: true, body: true, handler: this.agentRoute },
+      { method: "GET", path: "/v1/agent/files", auth: true, handler: this.agentFiles },
       { method: "GET", path: "/v1/agent/file", auth: true, handler: this.agentFile },
+      { method: "DELETE", path: "/v1/agent/file", auth: true, handler: this.agentFileDelete },
       { method: "POST", path: "/v1/videos/generations", auth: true, body: true, handler: this.startVideo },
       { method: "GET", path: "/v1/videos", auth: true, handler: this.listVideos },
       { method: "GET", path: "/v1/videos/:id", auth: true, handler: this.getVideo },
@@ -438,6 +440,21 @@ class App {
     for (const id of [...extra, ...(this.config.fallbacks || [])]) {
       const next = resolveAlias(this.config, id);
       for (const target of next.targets || []) add(target);
+    }
+    // Large audio or video only fit the Gemini Files API. Keep those requests
+    // on Gemini providers so a relay fallback never receive a 50 MB JSON body.
+    const mediaBytes = (Array.isArray(body?.messages) ? body.messages : []).reduce((total, message) => {
+      if (!message || !Array.isArray(message.content)) return total;
+      return total + message.content.reduce((sum, part) => sum + (Number(part?.mediaBytes) || 0), 0);
+    }, 0);
+    if (mediaBytes > 20 * 1024 * 1024) {
+      const geminiOnly = candidates
+        .map((candidate) => ({
+          ...candidate,
+          providers: candidate.providers.filter((providerId) => this.providers[providerId]?.kind === "gemini"),
+        }))
+        .filter((candidate) => candidate.providers.length);
+      if (geminiOnly.length) return geminiOnly.slice(0, 8);
     }
     return candidates.slice(0, 8);
   }
@@ -1363,7 +1380,7 @@ class App {
     return { alias: null, model: requested, fallback: null };
   }
 
-  async storeMedia({ buffer, mime, filename, owner, purpose, limit = 64 * 1024 * 1024 }) {
+  async storeMedia({ buffer, mime, filename, owner, purpose, limit = MAX_FILE_BYTES }) {
     return this.files.put({ buffer, filename, mime, owner, purpose, limit });
   }
 
@@ -1732,6 +1749,7 @@ class App {
       bars: body.bars,
       seconds: body.seconds,
       progression: body.progression,
+      seed: body.seed,
     });
     const audio = renderComposition(composition, { seconds: composition.seconds });
     const audioMeta = await this.storeMedia({
@@ -1789,10 +1807,18 @@ class App {
     const resolved = resolveAlias(this.config, requested);
     this.checkAllowed(ctx.record, requested, resolved);
     this.checkQuota(ctx.record);
+    let userQuestion = question;
+    if (body.file_id) {
+      const expanded = await this.files.expandMessages([{
+        role: "user",
+        content: [{ type: "text", text: question }, { type: "file", file: { file_id: String(body.file_id) } }],
+      }], ctx.record);
+      userQuestion = expanded[0].content;
+    }
     const messages = [
       { role: "system", content: MUSIC_SYSTEM },
       ...history,
-      { role: "user", content: question },
+      { role: "user", content: userQuestion },
     ];
     const plan = this.buildPlan(resolved, { messages });
     if (!plan.length) throw new HttpError(503, "No upstream provider is configured.", { type: "service_unavailable", code: "no_provider" });
@@ -1820,6 +1846,7 @@ class App {
         roman: chord.roman,
         symbol: chord.symbol,
         notes: chord.notes,
+        midi: chord.midi,
         intervals: chord.intervals,
         function: ["Tonic", "Subdominant", "Tonic", "Subdominant", "Dominant", "Tonic", "Dominant"][index] || "",
       };
@@ -1866,13 +1893,63 @@ class App {
   async agentRoute(ctx) {
     const body = ctx.body || {};
     this.checkQuota(ctx.record);
+    const request = { ...body, model: body.model || this.config.defaultModel };
+    if (body.stream === true) {
+      this.startSse(ctx.res, { "x-ocean-stream": "agent" });
+      try {
+        const result = await runAgent({
+          app: this,
+          ctx,
+          request,
+          onStep: (step) => sseWrite(ctx.res, { object: "ocean.agent.step", step }),
+        });
+        sseWrite(ctx.res, { ...result, object: "ocean.agent.done" });
+      } catch (error) {
+        sseWrite(ctx.res, {
+          error: {
+            message: error?.message || "The agent could not run that task.",
+            code: error?.code || "agent_failed",
+            request_id: ctx.requestId,
+          },
+        });
+      }
+      sseWrite(ctx.res, "[DONE]");
+      ctx.res.end();
+      return;
+    }
     try {
-      const result = await runAgent({ app: this, ctx, request: { ...body, model: body.model || this.config.defaultModel } });
+      const result = await runAgent({ app: this, ctx, request });
       sendJson(ctx.res, 200, result);
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(400, error?.message || "The agent could not run that task.", { code: "agent_failed" });
     }
+  }
+
+  async agentFiles(ctx) {
+    const workspace = String(ctx.url.searchParams.get("workspace") || "").trim();
+    if (!workspace) throw new HttpError(400, "workspace is required.", { code: "missing_workspace" });
+    const result = await workspaceFiles(workspace);
+    sendJson(ctx.res, 200, { object: "ocean.agent.files", ...result, ocean: { request_id: ctx.requestId } });
+  }
+
+  async agentFileDelete(ctx) {
+    const workspace = String(ctx.url.searchParams.get("workspace") || "").trim();
+    const relative = String(ctx.url.searchParams.get("path") || "").trim();
+    if (!workspace || !relative) throw new HttpError(400, "workspace and path are required.", { code: "missing_path" });
+    let target;
+    try {
+      target = agentFilePath(workspace, relative);
+    } catch (error) {
+      throw new HttpError(400, error?.message || "That path is not in the workspace.", { code: "invalid_path" });
+    }
+    try {
+      await deleteWorkspaceFile(workspace, relative);
+    } catch (error) {
+      if (error?.code === "ENOENT") throw new HttpError(404, "No such file in that workspace.", { code: "file_not_found" });
+      throw error;
+    }
+    sendJson(ctx.res, 200, { object: "ocean.agent.file", path: relative, deleted: true, ocean: { request_id: ctx.requestId } });
   }
 
   async agentFile(ctx) {
@@ -2567,6 +2644,7 @@ class App {
       files: true,
       file_input: ["image", "audio", "video", "pdf", "text", "office"],
       max_file_mb: Math.round(MAX_FILE_BYTES / 1024 / 1024),
+      max_media_minutes: Math.round(MAX_MEDIA_SECONDS / 60),
       file_endpoints: ["POST /v1/files", "GET /v1/files", "GET /v1/files/:id", "GET /v1/files/:id/content", "DELETE /v1/files/:id"],
       reasoning_effort: ["none", "minimal", "low", "medium", "high", "xhigh"],
       max_context: 1048576,

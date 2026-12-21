@@ -6,8 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createApp } from "../src/app.mjs";
+import { MAX_MEDIA_SECONDS, probeMediaDuration } from "../src/files.mjs";
+import { composeMusic } from "../src/music.mjs";
 import { KeyStore } from "../src/keys.mjs";
-import { loadConfig, brainReady, providerOrder } from "../src/config.mjs";
+import { loadConfig, brainReady, providerOrder, resolveAlias } from "../src/config.mjs";
 import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
 import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
 import { unzip } from "../src/documents.mjs";
@@ -202,13 +204,36 @@ before(async () => {
     return json(res, 404, { error: { message: "no mock route " + url.pathname } });
   });
 
-  geminiState = { calls: [] };
+  geminiState = { calls: [], uploads: [] };
   mockGemini = await startMock(async (req, res) => {
     const url = new URL(req.url, "http://mock");
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-    geminiState.calls.push({ path: url.pathname, query: url.search, body });
+    const raw = Buffer.concat(chunks);
+    const contentType = String(req.headers["content-type"] || "");
+    let body = {};
+    if (contentType.includes("application/json") && raw.length) body = JSON.parse(raw.toString("utf8"));
+    geminiState.calls.push({ path: url.pathname, query: url.search, body, bytes: raw.length });
+
+    // Gemini Files API: resumable upload start, then the raw session upload.
+    if (req.method === "POST" && url.pathname === "/upload/v1beta/files") {
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-goog-upload-url": "http://" + req.headers.host + "/upload-session/mock123",
+      });
+      return res.end(JSON.stringify({ file: { name: "files/mock123" } }));
+    }
+    if (req.method === "POST" && url.pathname === "/upload-session/mock123") {
+      geminiState.uploads.push({ bytes: raw.length, mimeType: req.headers["content-type"] || "" });
+      return json(res, 200, {
+        file: {
+          name: "files/mock123",
+          uri: "http://" + req.headers.host + "/v1beta/files/mock123",
+          mimeType: req.headers["content-type"] || "application/octet-stream",
+          state: "ACTIVE",
+        },
+      });
+    }
 
     if (req.method === "GET" && url.pathname === "/v1beta/models") {
       return json(res, 200, {
@@ -367,6 +392,36 @@ async function upload(name, data, type, { key = adminKey } = {}) {
   return { response, payload };
 }
 
+function makeTinyWav(seconds, sampleRate = 8, channels = 1) {
+  const dataBytes = Math.round(seconds * sampleRate * channels * 2);
+  const buffer = Buffer.alloc(44 + dataBytes);
+  const byteRate = sampleRate * channels * 2;
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataBytes, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(channels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(byteRate, 28);
+  buffer.writeUInt16LE(channels * 2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataBytes, 40);
+  return buffer;
+}
+
+function makeTinyMp4(seconds, extraBytes = 0) {
+  const box = Buffer.alloc(32);
+  box.writeUInt32BE(32, 0);
+  box.write("mvhd", 4, "ascii");
+  box.writeUInt32BE(0, 8);
+  box.writeUInt32BE(1000, 20);
+  box.writeUInt32BE(Math.round(seconds * 1000), 24);
+  return Buffer.concat([Buffer.from("ftypisom"), Buffer.alloc(4), box, Buffer.alloc(extraBytes)]);
+}
+
 function makeStoredZip(files) {
   const localParts = [];
   const centralParts = [];
@@ -407,7 +462,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.8.2");
+    assert.equal(health.payload.version, "1.9.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -962,6 +1017,91 @@ describe("OCEAN AI", () => {
     const parts = geminiState.calls.at(-1).body.contents.at(-1).parts;
     assert.ok(parts.some((part) => part.inlineData?.mimeType === "image/png"));
     assert.ok(parts.some((part) => (part.text || "").includes("What is in this picture?")));
+  });
+
+  test("uploads accept ten-minute audio and video and refuse anything longer", async () => {
+    assert.equal(MAX_MEDIA_SECONDS, 600);
+    assert.equal(await probeMediaDuration(makeTinyWav(600), "audio/wav"), 600);
+    assert.equal(await probeMediaDuration(makeTinyMp4(600), "video/mp4"), 600);
+
+    const audio = await upload("ten-minutes.wav", makeTinyWav(600), "audio/wav");
+    assert.equal(audio.response.status, 201);
+    assert.equal(audio.payload.kind, "audio");
+    assert.equal(audio.payload.duration_seconds, 600);
+    assert.equal(audio.payload.bytes, makeTinyWav(600).length);
+
+    const video = await upload("ten-minutes.mp4", makeTinyMp4(600), "video/mp4");
+    assert.equal(video.response.status, 201);
+    assert.equal(video.payload.kind, "video");
+    assert.equal(video.payload.duration_seconds, 600);
+
+    const tooLong = await upload("eleven-minutes.wav", makeTinyWav(601), "audio/wav");
+    assert.equal(tooLong.response.status, 413);
+    assert.equal(tooLong.payload.error.code, "media_too_long");
+    assert.match(tooLong.payload.error.message, /limited to 10 minutes/);
+    assert.match(tooLong.payload.error.message, /10:01/);
+  });
+
+  test("large media uses the Gemini Files API instead of one inline body", async () => {
+    const big = makeTinyMp4(60, 11 * 1024 * 1024);
+    const uploaded = await upload("long-clip.mp4", big, "video/mp4");
+    assert.equal(uploaded.response.status, 201);
+    assert.equal(uploaded.payload.kind, "video");
+    assert.equal(uploaded.payload.duration_seconds, 60);
+
+    geminiState.uploads.length = 0;
+    const result = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "gemini-4-carbon",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: "What happens in this clip?" },
+            { type: "file", file: { file_id: uploaded.payload.id } },
+          ],
+        }],
+      },
+    });
+    assert.equal(result.response.status, 200);
+    assert.equal(geminiState.uploads.length, 1);
+    assert.ok(geminiState.uploads[0].bytes > 10 * 1024 * 1024);
+    const parts = geminiState.calls.at(-1).body.contents.at(-1).parts;
+    const media = parts.find((part) => part.fileData);
+    assert.ok(media, "expected a fileData part");
+    assert.match(media.fileData.fileUri, /\/v1beta\/files\/mock123$/);
+    assert.equal(media.fileData.mimeType, "video/mp4");
+    assert.ok(!parts.some((part) => part.inlineData && part.inlineData.mimeType === "video/mp4"));
+
+    // The uploaded Gemini file is cached by content hash, so the next turn does not upload it again.
+    const second = await call("/v1/chat/completions", {
+      method: "POST",
+      body: {
+        model: "gemini-4-carbon",
+        messages: [{
+          role: "user",
+          content: [
+            { type: "text", text: "And the ending?" },
+            { type: "file", file: { file_id: uploaded.payload.id } },
+          ],
+        }],
+      },
+    });
+    assert.equal(second.response.status, 200);
+    assert.equal(geminiState.uploads.length, 1);
+
+    // A large attachment keeps its fallbacks on Gemini instead of sending a
+    // 50 MB JSON body to a relay with a 32 MB request cap.
+    const plan = app.buildPlan(resolveAlias(app.config, "ocean-hydrogen"), {
+      messages: [{
+        role: "user",
+        content: [{ type: "input_audio", input_audio: { format: "wav", data: "x" }, mediaBytes: 25 * 1024 * 1024 }],
+      }],
+    });
+    assert.ok(plan.length >= 2);
+    assert.ok(plan.every((candidate) => candidate.providers.length === 1 && candidate.providers[0] === "gemini"));
+    assert.ok(plan.some((candidate) => candidate.model === "gemini-3.8-flash"));
+    assert.ok(!plan.some((candidate) => candidate.model === "superbot-fast"));
   });
 
   test("Word documents are extracted to text", async () => {
@@ -1790,13 +1930,49 @@ describe("OCEAN AI", () => {
     assert.match(html, /\/studio\.css\?v=/);
     assert.match(html, /class="skip-link"/);
     assert.doesNotMatch(html, /onclick=/);
+    assert.match(html, /id="c-seconds" type="number" min="8" max="600"/);
+    assert.match(html, /id="duration-chips"/);
+    assert.match(html, /id="music-file"/);
+    assert.match(html, /id="web-file"/);
+    assert.match(html, /id="agent-file"/);
+    assert.match(html, /id="agent-uploads"/);
+    assert.match(html, /id="web-ask-stop"/);
+    assert.match(html, /id="agent-stop"/);
 
     const script = await fetch(base + "/studio.js");
     assert.equal(script.status, 200);
     assert.match(script.headers.get("content-type"), /javascript/);
+    const scriptText = await script.text();
+    assert.match(scriptText, /\/v1\/agent\/files\?workspace=/);
+    assert.match(scriptText, /stream: true/);
+    assert.match(scriptText, /\/v1\/files/);
+    assert.match(scriptText, /MAX_FILE_BYTES = 150 \* 1024 \* 1024/);
+    assert.match(scriptText, /id="compose-variation"|compose-variation/);
     const css = await fetch(base + "/studio.css");
     assert.equal(css.status, 200);
     assert.match(css.headers.get("content-type"), /text\/css/);
+    const cssText = await css.text();
+    assert.match(cssText, /\.upload-row/);
+    assert.match(cssText, /\.chart-scroll/);
+  });
+
+  test("every upload surface is sized for ten-minute media", async () => {
+    const base = "http://127.0.0.1:" + app._port;
+    const consoleJs = await fetch(base + "/app.js").then((response) => response.text());
+    assert.match(consoleJs, /MAX_FILE_BYTES = 150 \* 1024 \* 1024/);
+    assert.match(consoleJs, /10-min media/);
+    assert.match(consoleJs, /formatDuration/);
+    const talkJs = await fetch(base + "/talk.js").then((response) => response.text());
+    assert.match(talkJs, /MAX_FILE_BYTES = 150 \* 1024 \* 1024/);
+    assert.match(talkJs, /duration_seconds/);
+    const museJs = await fetch(base + "/muse.js").then((response) => response.text());
+    assert.match(museJs, /150 \* 1024 \* 1024/);
+    assert.match(museJs, /duration_seconds/);
+    const museHtml = await fetch(base + "/muse.html").then((response) => response.text());
+    assert.match(museHtml, /id="file-input" accept="audio\/\*,video\/\*,image\/\*/);
+    const openapi = await call("/openapi.json");
+    assert.match(openapi.payload.paths["/v1/files"].post.description, /10 minutes/);
+    assert.equal(openapi.payload.paths["/v1/music/compose"].post.requestBody.content["application/json"].schema.properties.seconds.maximum, 600);
   });
 
   test("music theory spells a key and builds its diatonic chords", async () => {
@@ -1819,6 +1995,33 @@ describe("OCEAN AI", () => {
     assert.equal(sevenths.payload.chords[1].symbol, "Bm7b5");
     assert.equal(sevenths.payload.chords[1].roman, "iiø7");
     assert.equal(sevenths.payload.chords[4].symbol, "Em7");
+  });
+
+  test("music composition grows its arrangement to cover ten minutes", () => {
+    const song = composeMusic({ prompt: "a ten minute ambient journey", key: "E", mode: "minor", bpm: 80, seconds: 600 });
+    assert.equal(song.seconds, 600);
+    assert.equal(song.bars, 200);
+    assert.equal(song.sections.reduce((sum, section) => sum + section.bars, 0), 200);
+    const lastLead = song.events.filter((event) => event.instrument === "lead").at(-1);
+    assert.ok(lastLead && lastLead.beat > 700, "melody should run through the full ten minutes");
+    const longBpm = composeMusic({ prompt: "fast ten minute track", bpm: 220, seconds: 600 });
+    assert.ok(longBpm.bars >= 550);
+    assert.equal(longBpm.seconds, 600);
+  });
+
+  test("the music director can read an uploaded file", async () => {
+    const uploaded = await upload("session-notes.txt", "Key E minor, 92 BPM, dreamy pads and a soft breakbeat.", "text/plain");
+    assert.equal(uploaded.response.status, 201);
+    const before = openAIState.calls.length;
+    const result = await call("/v1/music/ask", {
+      method: "POST",
+      body: { question: "Analyse this track.", file_id: uploaded.payload.id },
+    });
+    assert.equal(result.response.status, 200);
+    const asked = openAIState.calls.slice(before).find((entry) => entry.path === "/v1/chat/completions");
+    assert.ok(asked);
+    assert.ok(JSON.stringify(asked.body.messages.at(-1).content).includes("dreamy pads"));
+    assert.ok(JSON.stringify(asked.body.messages.at(-1).content).includes("session-notes.txt"));
   });
 
   test("music composition renders a WAV and a real MIDI file", async () => {
@@ -2084,6 +2287,48 @@ describe("OCEAN AI", () => {
 
     const file = await call("/v1/agent/file?workspace=test-agent&path=..%2Fconfig.json");
     assert.equal(file.response.status, 400);
+  });
+
+  test("agent uploads, streaming steps and workspace file management work together", async () => {
+    const uploaded = await upload("brief.txt", "The launch code word is MANGO.", "text/plain");
+    assert.equal(uploaded.response.status, 201);
+    const before = openAIState.calls.length;
+    const response = await fetch("http://127.0.0.1:" + app._port + "/v1/agent", {
+      method: "POST",
+      headers: { authorization: "Bearer " + adminKey, "content-type": "application/json" },
+      body: JSON.stringify({
+        message: "Read brief.txt and confirm the code word.",
+        workspace: "upload-agent",
+        stream: true,
+        max_steps: 2,
+        file_ids: [uploaded.payload.id],
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /text\/event-stream/);
+    const stream = await response.text();
+    assert.match(stream, /"object":"ocean\.agent\.step"/);
+    assert.match(stream, /"object":"ocean\.agent\.done"/);
+    assert.match(stream, /uploads\/brief\.txt/);
+
+    const agentCall = openAIState.calls.slice(before).find((entry) => entry.path === "/v1/chat/completions" && JSON.stringify(entry.body).includes("You are OCEAN Agent"));
+    assert.ok(agentCall);
+    assert.ok(JSON.stringify(agentCall.body.messages.at(-1).content).includes("MANGO"));
+    assert.ok(JSON.stringify(agentCall.body.messages.at(-1).content).includes("uploads/brief.txt"));
+
+    const list = await call("/v1/agent/files?workspace=upload-agent");
+    assert.equal(list.response.status, 200);
+    assert.ok(list.payload.files.some((file) => file.path === "uploads/brief.txt"));
+
+    const stored = await call("/v1/agent/file?workspace=upload-agent&path=uploads%2Fbrief.txt");
+    assert.equal(stored.response.status, 200);
+    assert.match(stored.text, /MANGO/);
+
+    const removed = await call("/v1/agent/file?workspace=upload-agent&path=uploads%2Fbrief.txt", { method: "DELETE" });
+    assert.equal(removed.response.status, 200);
+    assert.equal(removed.payload.deleted, true);
+    const after = await call("/v1/agent/files?workspace=upload-agent");
+    assert.ok(!after.payload.files.some((file) => file.path === "uploads/brief.txt"));
   });
 
   test("the stylesheet keeps dialogs hidden until opened and honors motion and contrast preferences", async () => {
@@ -2533,7 +2778,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261218b"));
+      assert.ok(html.includes("20261221b"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");

@@ -41,8 +41,8 @@
   var history = [];
   var pending = [];
   var MAX_ATTACHMENTS = 6;
-  var MAX_FILE_BYTES = 10 * 1024 * 1024;
-  var MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+  var MAX_FILE_BYTES = 150 * 1024 * 1024;
+  var MAX_TOTAL_BYTES = 150 * 1024 * 1024;
   var busy = false;
   var abort = null;
   var requestSeq = 0;
@@ -553,6 +553,12 @@
     return (bytes / 1024 / 1024).toFixed(1) + " MB";
   }
 
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds)) return "";
+    var total = Math.round(seconds);
+    return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+  }
+
   function fileExtension(name) {
     var match = /\.([a-z0-9]+)$/i.exec(String(name || ""));
     return match ? match[1].slice(0, 4).toUpperCase() : "FILE";
@@ -583,7 +589,7 @@
       name.textContent = attachment.name;
       var meta = document.createElement("span");
       meta.className = "attachment-meta";
-      meta.textContent = attachment.status === "uploading" ? "Uploading…" : attachment.status === "error" ? "Failed" : formatBytes(attachment.size);
+      meta.textContent = attachment.status === "uploading" ? "Uploading…" : attachment.status === "error" ? "Failed" : [formatDuration(attachment.duration_seconds), formatBytes(attachment.size)].filter(Boolean).join(" · ");
       body.appendChild(name);
       body.appendChild(meta);
       var remove = document.createElement("button");
@@ -605,9 +611,9 @@
   function addFiles(fileList) {
     Array.prototype.forEach.call(fileList || [], function (file) {
       if (pending.length >= MAX_ATTACHMENTS) { toast("Up to " + MAX_ATTACHMENTS + " files per message."); return; }
-      if (file.size > MAX_FILE_BYTES) { toast((file.name || "That file") + " is over 10 MB."); return; }
+      if (file.size > MAX_FILE_BYTES) { toast((file.name || "That file") + " is over 150 MB. Audio and video can be up to 10 minutes."); return; }
       var total = pending.reduce(function (sum, item) { return sum + item.size; }, 0) + file.size;
-      if (total > MAX_TOTAL_BYTES) { toast("Attachments are limited to 10 MB in total."); return; }
+      if (total > MAX_TOTAL_BYTES) { toast("Attachments are limited to 150 MB in total per message."); return; }
       var attachment = {
         uid: Math.random().toString(36).slice(2, 9),
         file: file,
@@ -640,6 +646,7 @@
         throw failure;
       }
       attachment.id = payload.id;
+      attachment.duration_seconds = payload.duration_seconds;
       attachment.status = "ready";
     } catch (error) {
       if (error && error.fatal) {

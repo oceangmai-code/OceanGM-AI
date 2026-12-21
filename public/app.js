@@ -5,8 +5,8 @@ const PUBLIC_ORIGIN = "https://oceangm.shop";
 const STORAGE_KEY = "ocean.api.key";
 const LEGACY_STORAGE_KEY = "friday.api.key";
 const MAX_ATTACHMENTS = 6;
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 150 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 150 * 1024 * 1024;
 const ATTACH_ACCEPT = "image/*,video/*,audio/*,application/pdf,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml,.html,.css,.js,.ts,.tsx,.py,.sh,.sql,.log,.docx,.pptx,.xlsx";
 const SEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>';
 const STOP_ICON = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>';
@@ -773,7 +773,7 @@ async function renderPlayground() {
         <form class="composer" id="composer">
           <div class="pending hidden" id="pending"></div>
           <div class="composer-row">
-            <button class="attach-btn" id="attach-btn" type="button" aria-label="Attach photos or files" title="Attach photos, PDFs, audio, video or documents">
+            <button class="attach-btn" id="attach-btn" type="button" aria-label="Attach photos or files" title="Attach photos, PDFs, audio, video or documents (10-minute media, up to 150 MB)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.9 17.7a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
             </button>
             <input id="file-input" type="file" hidden multiple accept="${ATTACH_ACCEPT}">
@@ -784,7 +784,7 @@ async function renderPlayground() {
           </div>
           <div class="play-tools">
             <label>Model <select id="chat-model">${options}</select></label>
-            <span class="tiny muted" id="attach-note">Photos, PDFs, audio, video or documents · 10 MB</span>
+            <span class="tiny muted" id="attach-note">Photos, PDFs, audio, video or documents · 10-min media · 150 MB</span>
             <label>Temp <input type="range" id="chat-temp" class="range" min="0" max="1.5" step="0.1" value="${state.chatTemp}"><span class="mono tiny" id="temp-val">${state.chatTemp.toFixed(1)}</span></label>
             <label class="row" style="gap:6px;cursor:pointer"><span class="switch"><input type="checkbox" id="tools-demo" ${state.toolsDemo ? "checked" : ""}><span></span></span><span>Weather tool</span></label>
             <label class="row" style="gap:6px;cursor:pointer" title="Let Ocean search the live web when a question needs current facts"><span class="switch"><input type="checkbox" id="web-search" ${state.chatWeb ? "checked" : ""}><span></span></span><span>Web</span></label>
@@ -982,6 +982,12 @@ function formatBytes(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds)) return "";
+  const total = Math.round(seconds);
+  return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+}
+
 function fileExtension(name) {
   const match = /\.([a-z0-9]+)$/i.exec(String(name || ""));
   return match ? match[1].slice(0, 4).toUpperCase() : "FILE";
@@ -995,7 +1001,7 @@ function renderPending() {
     const thumb = attachment.previewUrl
       ? `<img src="${escapeHtml(attachment.previewUrl)}" alt="">`
       : `<span>${escapeHtml(fileExtension(attachment.name))}</span>`;
-    const status = attachment.status === "uploading" ? "Uploading…" : attachment.status === "error" ? "Failed" : formatBytes(attachment.size);
+    const status = attachment.status === "uploading" ? "Uploading…" : attachment.status === "error" ? "Failed" : [formatDuration(attachment.duration_seconds), formatBytes(attachment.size)].filter(Boolean).join(" · ");
     return `<div class="attachment ${attachment.status}" data-uid="${escapeHtml(attachment.uid)}" title="${escapeHtml(attachment.name)}">
       <div class="attachment-thumb">${thumb}</div>
       <div class="attachment-body"><span class="attachment-name">${escapeHtml(attachment.name)}</span><span class="attachment-meta">${escapeHtml(status)}</span></div>
@@ -1015,12 +1021,12 @@ function addFiles(fileList) {
       break;
     }
     if (file.size > MAX_FILE_BYTES) {
-      toast(`${file.name || "That file"} is over 10 MB.`);
+      toast(`${file.name || "That file"} is over 150 MB. Audio and video can be up to 10 minutes.`);
       continue;
     }
     const total = state.attachments.reduce((sum, attachment) => sum + attachment.size, 0) + file.size;
     if (total > MAX_TOTAL_BYTES) {
-      toast("Attachments are limited to 10 MB in total.");
+      toast("Attachments are limited to 150 MB in total per message.");
       continue;
     }
     const attachment = {
@@ -1056,6 +1062,7 @@ async function uploadAttachment(attachment) {
       throw failure;
     }
     attachment.id = payload.id;
+    attachment.duration_seconds = payload.duration_seconds;
     attachment.status = "ready";
   } catch (error) {
     if (error?.fatal) {
@@ -2075,7 +2082,7 @@ function renderDocs() {
 
     <section class="card mt-16">
       <div class="card-head"><div><h2 class="card-title">Endpoints</h2><p class="card-sub">Everything is bearer-authenticated except the status endpoints.</p></div></div>
-      ${endpointRow("POST", "/v1/files", "Upload a photo, PDF, audio, video or document, up to 10 MB.")}
+      ${endpointRow("POST", "/v1/files", "Upload a photo, PDF, audio, video or document. Audio and video up to 10 minutes; 150 MB per file.")}
       ${endpointRow("GET", "/v1/files/:id/content", "Download the bytes of an uploaded file.")}
       ${endpointRow("POST", "/v1/chat/completions", "OpenAI-compatible chat, streaming, tools, vision, JSON schema. web: true or auto adds live web evidence.")}
       ${endpointRow("POST", "/v1/web/search", "Search the live web. Keyless DuckDuckGo, Bing, Google News and Wikipedia, or a keyed Brave, Tavily or Serper provider.")}
@@ -2209,7 +2216,7 @@ def format_context(results, max_chars=4000):
     return "\\n\\n".join(parts)[:max_chars]
 
 print(format_context(search_web("latest AI news")))`,
-    files: `# 1. Upload a photo, PDF, audio clip, video or document (max 10 MB)
+    files: `# 1. Upload a photo, PDF, audio clip, video or document (10-min media, max 150 MB)
 curl ${base}/files \\
   -H "Authorization: Bearer ocn_live_your_key" \\
   -F "file=@receipt.jpg"

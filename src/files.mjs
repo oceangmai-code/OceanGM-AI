@@ -1,11 +1,15 @@
 import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { HttpError } from "./util.mjs";
 
-export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-export const MAX_REQUEST_MEDIA_BYTES = 10 * 1024 * 1024;
+export const MAX_FILE_BYTES = 150 * 1024 * 1024;
+export const MAX_REQUEST_MEDIA_BYTES = 150 * 1024 * 1024;
+export const MAX_MEDIA_SECONDS = 600;
 const MAX_STORED_FILES = 1000;
 const MAX_TEXT_CHARS = 400000;
 const MAX_AGE_DAYS = 30;
@@ -41,7 +45,7 @@ const MIME_BY_EXT = {
 };
 
 export function publicFile(meta) {
-  return {
+  const out = {
     id: meta.id,
     object: "file",
     bytes: meta.bytes,
@@ -52,6 +56,102 @@ export function publicFile(meta) {
     kind: meta.kind,
     status: "processed",
   };
+  if (typeof meta.duration_seconds === "number") out.duration_seconds = meta.duration_seconds;
+  return out;
+}
+
+function wavDuration(buffer) {
+  if (buffer.length < 44 || buffer.toString("ascii", 0, 4) !== "RIFF" || buffer.toString("ascii", 8, 12) !== "WAVE") return null;
+  let byteRate = 0;
+  let dataBytes = 0;
+  let pointer = 12;
+  while (pointer + 8 <= buffer.length) {
+    const id = buffer.toString("ascii", pointer, pointer + 4);
+    const size = buffer.readUInt32LE(pointer + 4);
+    const body = pointer + 8;
+    if (id === "fmt " && body + 12 <= buffer.length) byteRate = buffer.readUInt32LE(body + 8);
+    if (id === "data") {
+      dataBytes = Math.min(size, buffer.length - body);
+      break;
+    }
+    pointer = body + size + (size % 2);
+  }
+  if (!byteRate || !dataBytes) return null;
+  return dataBytes / byteRate;
+}
+
+function mp4Duration(buffer) {
+  const marker = buffer.indexOf("mvhd", 0, "latin1");
+  if (marker < 0) return null;
+  const start = marker + 4;
+  if (start + 20 > buffer.length) return null;
+  const version = buffer.readUInt8(start);
+  const timescale = version === 1 ? buffer.readUInt32BE(start + 20) : buffer.readUInt32BE(start + 12);
+  const duration = version === 1 ? Number(buffer.readBigUInt64BE(start + 24)) : buffer.readUInt32BE(start + 16);
+  if (!timescale || !Number.isFinite(duration) || duration <= 0) return null;
+  return duration / timescale;
+}
+
+function ffprobeDuration(buffer, mime) {
+  return new Promise((resolve) => {
+    const temp = path.join(os.tmpdir(), "ocean-probe-" + crypto.randomBytes(6).toString("hex"));
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fsp.rm(temp, { force: true }).catch(() => {});
+      resolve(value);
+    };
+    let timer;
+    try {
+      fs.writeFileSync(temp, buffer, { mode: 0o600 });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const child = spawn("ffprobe", [
+      "-v", "error",
+      "-show_entries", "format=duration",
+      "-of", "default=noprint_wrappers=1:nokey=1",
+      temp,
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish(null);
+    }, 15000);
+    child.stdout.on("data", (chunk) => { if (stdout.length < 200) stdout += chunk.toString("utf8"); });
+    child.on("error", () => finish(null));
+    child.on("close", () => {
+      const seconds = Number.parseFloat(stdout.trim());
+      finish(Number.isFinite(seconds) && seconds > 0 ? seconds : null);
+    });
+  });
+}
+
+/**
+ * Measure an audio or video clip. Fast header readers cover WAV and MP4/MOV;
+ * everything else goes through ffprobe, which is installed in the container.
+ */
+export async function probeMediaDuration(buffer, mime) {
+  const type = String(mime || "").toLowerCase();
+  if (type.includes("wav")) {
+    const value = wavDuration(buffer);
+    if (value != null) return value;
+  }
+  if (type.startsWith("video/mp4") || type.startsWith("video/quicktime")) {
+    const value = mp4Duration(buffer);
+    if (value != null) return value;
+  }
+  return ffprobeDuration(buffer, type);
+}
+
+function formatDuration(seconds) {
+  const total = Math.round(seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return minutes + ":" + String(rest).padStart(2, "0");
 }
 
 export function guessMime(filename, provided) {
@@ -342,6 +442,20 @@ export class FileStore {
         param: "file",
       });
     }
+    let durationSeconds = null;
+    if (info.kind === "audio" || info.kind === "video") {
+      const duration = await probeMediaDuration(buffer, info.mime).catch(() => null);
+      if (duration != null) {
+        if (duration > MAX_MEDIA_SECONDS + 0.5) {
+          throw new HttpError(
+            413,
+            "Audio and video files are limited to " + Math.round(MAX_MEDIA_SECONDS / 60) + " minutes. That file is " + formatDuration(duration) + ".",
+            { code: "media_too_long", param: "file" }
+          );
+        }
+        durationSeconds = Math.round(duration * 10) / 10;
+      }
+    }
     const id = "file_" + crypto.randomBytes(9).toString("hex");
     const meta = {
       id,
@@ -354,6 +468,7 @@ export class FileStore {
       owner: owner || null,
       bytes: buffer.length,
     };
+    if (durationSeconds != null) meta.duration_seconds = durationSeconds;
     await fsp.writeFile(this.bytesPath(id), buffer, { mode: 0o600 });
     if (info.kind === "office") {
       try {

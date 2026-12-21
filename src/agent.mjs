@@ -253,7 +253,7 @@ function contentText(message) {
  * Run one agent task. Returns the final reply plus every tool step, so the
  * caller can show the work and not just the answer.
  */
-export async function runAgent({ app, ctx, request = {} }) {
+export async function runAgent({ app, ctx, request = {}, onStep = null }) {
   const message = String(request.message || request.input || "").trim();
   if (!message) throw new Error("message is required");
   if (message.length > 12000) throw new Error("message is limited to 12,000 characters.");
@@ -267,10 +267,40 @@ export async function runAgent({ app, ctx, request = {} }) {
         .slice(-12)
         .map((item) => ({ role: item.role, content: item.content.slice(0, 12000) }))
     : [];
+
+  // Uploaded files travel two ways: the model receives them as native parts,
+  // and a copy lands in uploads/ so run_code can inspect them with ffprobe,
+  // Python or anything else installed on the server.
+  const uploadIds = [];
+  const addUploadId = (value) => {
+    const id = typeof value === "string" ? value : value?.file_id || value?.id;
+    if (id && !uploadIds.includes(id) && uploadIds.length < 6) uploadIds.push(String(id));
+  };
+  if (Array.isArray(request.files)) request.files.forEach(addUploadId);
+  if (Array.isArray(request.file_ids)) request.file_ids.forEach(addUploadId);
+  if (request.file_id) addUploadId(request.file_id);
+  const uploadParts = [];
+  const uploadPaths = [];
+  if (uploadIds.length && app?.files) {
+    const uploadDir = path.join(workspaceDir, "uploads");
+    await fsp.mkdir(uploadDir, { recursive: true });
+    for (const id of uploadIds) {
+      const meta = app.files.require(id, ctx.record);
+      uploadParts.push(await app.files.partFor(meta));
+      const safeName = path.basename(meta.filename || "upload").replace(/[^a-zA-Z0-9._-]/g, "_") || "upload";
+      await fsp.writeFile(path.join(uploadDir, safeName), await app.files.read(meta.id));
+      uploadPaths.push("uploads/" + safeName);
+    }
+  }
+  let userContent = message;
+  if (uploadParts.length) {
+    const note = message + "\n\nUploaded files are also in the workspace at: " + uploadPaths.join(", ") + ". You can inspect them with run_code or read_file.";
+    userContent = [{ type: "text", text: note }, ...uploadParts];
+  }
   const messages = [
     { role: "system", content: AGENT_SYSTEM + "\nWorkspace: " + workspace + ". Its directory is your current working directory for run_code." },
     ...history,
-    { role: "user", content: message },
+    { role: "user", content: userContent },
   ];
   const requested = String(request.model || "ocean").slice(0, 200);
   const steps = [];
@@ -321,14 +351,22 @@ export async function runAgent({ app, ctx, request = {} }) {
         ok = false;
         output = "Error: " + (error?.message || String(error));
       }
-      steps.push({
+      const step = {
         step: steps.length + 1,
         tool: name,
         args,
         ok,
         output: String(output).slice(0, MAX_OUTPUT),
         duration_ms: Date.now() - started,
-      });
+      };
+      steps.push(step);
+      if (typeof onStep === "function") {
+        try {
+          await onStep(step);
+        } catch {
+          /* A closed stream must never abort the run. */
+        }
+      }
       messages.push({ role: "tool", tool_call_id: call.id, name, content: String(output).slice(0, MAX_OUTPUT) });
     }
   }
@@ -353,6 +391,17 @@ export async function runAgent({ app, ctx, request = {} }) {
 export function agentFilePath(workspace, relative) {
   const base = path.join(AGENT_ROOT, workspaceId(workspace));
   return inside(base, relative);
+}
+
+export async function workspaceFiles(workspace) {
+  const id = workspaceId(workspace);
+  return { workspace: id, files: await listWorkspace(path.join(AGENT_ROOT, id)) };
+}
+
+export async function deleteWorkspaceFile(workspace, relative) {
+  const target = agentFilePath(workspace, relative);
+  await fsp.unlink(target);
+  return { workspace: workspaceId(workspace), path: relative, deleted: true };
 }
 
 export { executeTool, listWorkspace, workspaceId };

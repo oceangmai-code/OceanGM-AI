@@ -9,7 +9,8 @@ COPY package.json server.mjs ./
 COPY src ./src
 COPY public ./public
 
-RUN apk add --no-cache ffmpeg su-exec && mkdir -p /data && chown -R node:node /app /data
+# ffmpeg for video, python3 and bash for the Studio agent's run_code tool, su-exec for the entrypoint.
+RUN apk add --no-cache ffmpeg su-exec python3 bash && mkdir -p /data && chown -R node:node /app /data
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh

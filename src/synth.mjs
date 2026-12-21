@@ -46,7 +46,8 @@ function softClip(value) {
 
 function renderMusic(prompt, options = {}) {
   const mood = moodOf(prompt);
-  const seconds = Math.max(8, Math.min(60, Number(options.seconds) || mood.seconds));
+  const seconds = Math.max(8, Math.min(600, Number(options.seconds) || mood.seconds));
+  const SAMPLE_RATE = seconds > 180 ? 22050 : 32000;
   const total = Math.floor(SAMPLE_RATE * seconds);
   const left = new Float32Array(total);
   const right = new Float32Array(total);
@@ -229,7 +230,10 @@ function renderMusic(prompt, options = {}) {
  * drum pattern that were composed, so the audio matches the theory.
  */
 function renderComposition(composition, options = {}) {
-  const seconds = Math.max(4, Math.min(180, Number(options.seconds) || Number(composition.seconds) || 30));
+  const seconds = Math.max(4, Math.min(600, Number(options.seconds) || Number(composition.seconds) || 30));
+  // Longer tracks render at 22.05 kHz so a ten-minute WAV stays under 53 MB and
+  // fits comfortably inside a 512 MB instance. Short tracks keep full quality.
+  const SAMPLE_RATE = seconds > 180 ? 22050 : 32000;
   const total = Math.floor(SAMPLE_RATE * seconds);
   const bpm = Math.max(30, Math.min(220, Number(composition.bpm) || 100));
   const beatSeconds = 60 / bpm;

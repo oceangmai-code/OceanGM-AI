@@ -15,9 +15,9 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/muse.webmanifest">
-  <script src="/theme.js?v=20261218b"></script>
-  <link rel="stylesheet" href="/muse.css?v=20261218b">
-  <link rel="stylesheet" href="/ocean.css?v=20261218b">
+  <script src="/theme.js?v=20261221b"></script>
+  <link rel="stylesheet" href="/muse.css?v=20261221b">
+  <link rel="stylesheet" href="/ocean.css?v=20261221b">
 </head>
 <body>
   <a class="skip-link" href="#views">Skip to content</a>
@@ -111,8 +111,8 @@
             <button class="tool-btn" id="mic" type="button" aria-label="Talk to Muse">
               <svg><use href="#i-mic"></use></svg><span>Talk</span>
             </button>
-            <button class="tool-btn" id="look" type="button" aria-label="Show Muse a photo">
-              <svg><use href="#i-camera"></use></svg><span>Look</span>
+            <button class="tool-btn" id="look" type="button" aria-label="Add a file for Muse">
+              <svg><use href="#i-camera"></use></svg><span>Files</span>
             </button>
             <button class="tool-btn" id="locate" type="button" aria-label="Share your location with Muse">
               <svg><use href="#i-pin"></use></svg><span>Here</span>
@@ -192,8 +192,8 @@
     </form>
   </dialog>
 
-  <input type="file" id="file-input" accept="image/*,application/pdf" hidden>
+  <input type="file" id="file-input" accept="audio/*,video/*,image/*,application/pdf,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml,.html,.css,.js,.ts,.py,.sh,.sql,.log,.docx,.pptx,.xlsx" hidden>
   <div id="toast" class="toast" role="status"></div>
-  <script src="/muse.js?v=20261218b"></script>
+  <script src="/muse.js?v=20261221b"></script>
 </body>
 </html>

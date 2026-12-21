@@ -1336,6 +1336,19 @@
     input.style.height = Math.min(150, input.scrollHeight) + "px";
   }
 
+  function formatMuseBytes(bytes) {
+    if (!Number.isFinite(bytes) || !bytes) return "";
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " KB";
+    return (bytes / 1024 / 1024).toFixed(1) + " MB";
+  }
+
+  function formatMuseDuration(seconds) {
+    if (!Number.isFinite(seconds)) return "";
+    var total = Math.round(seconds);
+    return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+  }
+
   function renderAttachments() {
     var host = $("attachments");
     host.innerHTML = "";
@@ -1345,10 +1358,12 @@
     }
     host.hidden = false;
     var chip = el("div", "attach");
-    chip.appendChild(el("span", null, "Photo · " + state.attachment.filename));
+    var kindLabel = state.attachment.kind === "image" ? "Photo" : state.attachment.kind === "audio" ? "Audio" : state.attachment.kind === "video" ? "Video" : "File";
+    var detail = [formatMuseDuration(state.attachment.duration_seconds), formatMuseBytes(state.attachment.size)].filter(Boolean).join(" · ");
+    chip.appendChild(el("span", null, kindLabel + " · " + state.attachment.filename + (detail ? " (" + detail + ")" : "")));
     var remove = el("button", null, "×");
     remove.type = "button";
-    remove.setAttribute("aria-label", "Remove photo");
+    remove.setAttribute("aria-label", "Remove file");
     remove.addEventListener("click", function () {
       if (state.attachment && state.attachment.preview) URL.revokeObjectURL(state.attachment.preview);
       state.attachment = null;
@@ -1593,8 +1608,8 @@
     var file = event.target.files && event.target.files[0];
     event.target.value = "";
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      toast("That file is over 10 MB.");
+    if (file.size > 150 * 1024 * 1024) {
+      toast("That file is over 150 MB. Audio and video can be up to 10 minutes.");
       return;
     }
     setStatus("Uploading", "busy");
@@ -1605,14 +1620,17 @@
       state.attachment = {
         file_id: uploaded.id,
         filename: uploaded.filename || file.name,
-        mime: uploaded.mime || file.type,
+        mime: uploaded.mime_type || uploaded.mime || file.type,
+        kind: uploaded.kind,
+        bytes: uploaded.bytes || file.size,
         size: uploaded.bytes || file.size,
+        duration_seconds: uploaded.duration_seconds,
         preview: file.type.indexOf("image/") === 0 ? URL.createObjectURL(file) : null,
       };
       renderAttachments();
       setStatus("Ready", "live");
       var input = $("input");
-      if (!input.value.trim()) input.placeholder = "Ask about this photo…";
+      if (!input.value.trim()) input.placeholder = "Ask about this file…";
       input.focus();
     } catch (error) {
       setStatus("Ready", "live");

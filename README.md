@@ -1,5 +1,7 @@
 # OCEAN AI
 
+**v1.9 — the Studio and ten-minute media release.** Ocean Studio is fully wired: history that plays chords, ten-minute compositions with variations and recent tracks, live-streamed web research, a streaming agent with Stop, workspace file preview/download/delete, and uploads in every tab. Files can be audio or video up to ten minutes and 150 MB anywhere in the product (console, Talk, Muse, Studio), with large media sent through the Gemini Files API and duration checked by ffprobe on upload. See [Ocean Studio](#ocean-studio), [Files and photos](#files-and-photos) and [Platforms and optimisation](#platforms-and-optimisation).
+
 **v1.7 — the Faster learning release.** Feedback now trains Ocean's reward policy immediately, negative tags become lessons automatically, and the training set exports as fine-tune JSONL. The learned router remembers which provider is fastest and healthiest, streaming replies can come straight from the response cache, and an unconfigured relay is no longer tried before Gemini. See [Rewards and teaching](#rewards-and-teaching), [Speed and routing](#speed-and-routing) and [Platforms and optimisation](#platforms-and-optimisation).
 
 A private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music, the live web and code: one key you own, streaming, tools, vision, structured output, embeddings and a console of your own.
@@ -209,7 +211,7 @@ Any raw upstream model id also works: `gemini-4-carbon`, `superbot`, `claude-son
 | Method | Path | What it does |
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI-compatible chat. `stream: true` for SSE. Tools, vision, JSON schema, reasoning effort. |
-| POST | `/v1/files` | Upload a photo, PDF, audio clip, video, text file or Office document, up to 10 MB. |
+| POST | `/v1/files` | Upload a photo, PDF, audio clip, video, text file or Office document. Audio and video up to 10 minutes; 150 MB per file. |
 | GET | `/v1/files` | Files uploaded by this key, newest first. |
 | GET | `/v1/files/:id` | One file's metadata. |
 | GET | `/v1/files/:id/content` | The raw bytes. |
@@ -426,7 +428,7 @@ curl http://localhost:3000/v1/chat/completions \
   }'
 ```
 
-Limits: 10 MB per file, 10 MB of media per request, 10 MB per upload body. Text is capped at 400,000 characters per file, with a truncation marker. Stored files are pruned after 30 days. A raw upload also works: `POST /v1/files` with `content-type: image/jpeg` and `x-filename: photo.jpg`.
+Limits: 150 MB per file, 150 MB of media per request, and 10 minutes (600 seconds) for audio and video clips. Duration is measured with ffprobe on upload, returned as `duration_seconds`, and a clip longer than ten minutes is refused with `413 media_too_long`. Media larger than 10 MB is uploaded through the Gemini Files API instead of being packed into one inline JSON request, and large-media requests keep their fallbacks on Gemini providers. Text is capped at 400,000 characters per file, with a truncation marker. Stored files are pruned after 30 days. A raw upload also works: `POST /v1/files` with `content-type: image/jpeg` and `x-filename: photo.jpg`.
 
 In the console, the paperclip on the playground and the Talk page opens the phone's picker (photo library, camera or files). Drag files onto the chat, or paste an image with Ctrl/Cmd+V. Each attachment uploads as you add it and shows a chip until you send or remove it.
 
@@ -445,11 +447,11 @@ The persona is injected only when the caller sends no system message of its own.
 Ocean has its own theory engine in `src/music.mjs`: correct key spelling, fourteen scales and modes, diatonic triads and sevenths with Roman numerals, fifteen genre progressions, melody and bass generation, a Standard MIDI File writer and a stereo renderer. It is deterministic, offline and free.
 
 - `POST /v1/music/theory` with `{ "key": "E", "mode": "minor" }` returns the scale and all seven chords with their function.
-- `POST /v1/music/compose` with `{ "prompt": "warm lofi rain", "key": "E", "mode": "minor", "bars": 24 }` returns the composition, a rendered WAV and a `.mid` file. Every response includes the chord chart, the melody events and the theory notes that explain the arrangement.
-- `POST /v1/music/ask` answers theory, arrangement, mixing and songwriting questions with the music-director system prompt. Add `"music": true` to any chat request to give it the same depth, or open the Music tab in Studio.
+- `POST /v1/music/compose` with `{ "prompt": "warm lofi rain", "key": "E", "mode": "minor", "bars": 24 }` returns the composition, a rendered WAV and a `.mid` file. `seconds` accepts up to `600` (ten minutes); the arrangement grows automatically to cover the requested length. Long tracks render at 22.05 kHz so a ten-minute WAV stays under 53 MB. Every response includes the chord chart, the melody events and the theory notes that explain the arrangement.
+- `POST /v1/music/ask` answers theory, arrangement, mixing and songwriting questions with the music-director system prompt. Pass a `file_id` from `POST /v1/files` to have the music director analyse an audio or video clip. Add `"music": true` to any chat request to give it the same depth, or open the Music tab in Studio.
 - `POST /v1/audio/music` still calls Lyria when a Gemini key is present. Without one it now falls back to the local composer instead of returning 503.
 
-The Studio's **Theory lab** shows every diatonic chord in any key, spelled correctly (F major gives Bb, not A#). The **Compose** form renders audio and MIDI you can download.
+The Studio's **Theory lab** shows every diatonic chord in any key, spelled correctly (F major gives Bb, not A#); tap a row to hear it. The **Compose** form renders audio and MIDI from thirty seconds to a full ten minutes, keeps the last four tracks in the browser, and can generate a new variation from the same settings. Every Studio tab accepts uploads: a reference audio or file for the music director, any file alongside a web research question, and multiple files for the Agent, which are attached to the model and copied into the workspace under `uploads/`.
 
 ### Live web
 
@@ -510,7 +512,7 @@ curl http://localhost:3000/v1/agent \
   }'
 ~~~
 
-The response carries the final `reply`, every `step` with its real exit code and output, and the workspace `files`. Download one with `GET /v1/agent/file?workspace=hn-report&path=stories.csv`. The Agent tab in Studio renders the same timeline, with expandable inputs and outputs.
+The response carries the final `reply`, every `step` with its real exit code and output, and the workspace `files`. Send `"stream": true` to receive `ocean.agent.step` events as each tool finishes and one `ocean.agent.done` event at the end. Pass `file_id` or `file_ids` (up to six uploads) to attach files to the task and copy them into the workspace under `uploads/`. `GET /v1/agent/files?workspace=...` lists workspace files, `GET /v1/agent/file?workspace=...&path=...` downloads one, and `DELETE /v1/agent/file?workspace=...&path=...` removes one. The Agent tab in Studio renders the same timeline live, previews and deletes workspace files, and stops a run with its Stop button.
 
 ## Ocean Muse
 

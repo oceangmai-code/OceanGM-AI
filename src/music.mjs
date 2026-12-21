@@ -289,15 +289,22 @@ export function composeMusic(input = {}) {
   const progression = PROGRESSIONS.find((item) => item.id === input.progression) || progressionFor(genre, text);
   const bpm = Math.max(40, Math.min(220, Number(input.bpm) || inferBpm(text, genre)));
   const requestedBars = Number(input.bars);
-  const bars = Number.isFinite(requestedBars) && requestedBars >= 4 ? Math.min(64, Math.round(requestedBars)) : 42;
-  const seconds = Math.max(8, Math.min(240, Number(input.seconds) || Math.round((bars * 4 * 60) / bpm)));
-  const random = rng(hash(prompt + key + mode + bpm));
+  let bars = Number.isFinite(requestedBars) && requestedBars >= 4 ? Math.min(600, Math.round(requestedBars)) : 42;
+  const requestedSeconds = Number(input.seconds);
+  const seconds = Number.isFinite(requestedSeconds) && requestedSeconds >= 8
+    ? Math.max(8, Math.min(600, Math.round(requestedSeconds)))
+    : Math.max(8, Math.min(600, Math.round((bars * 4 * 60) / bpm)));
+  // A ten-minute track needs more bars than the short default, so grow the
+  // arrangement to cover the requested duration instead of trailing off.
+  const neededBars = Math.ceil((seconds * bpm) / (4 * 60));
+  if (neededBars > bars) bars = Math.min(600, neededBars);
+  const random = rng(hash(prompt + key + mode + bpm + ":" + String(input.seed || "")));
 
   // Build the bar-by-bar plan, repeating or trimming the loop to fit.
   const sections = [];
   let barCursor = 0;
   let sectionIndex = 0;
-  while (barCursor < bars && sectionIndex < 64) {
+  while (barCursor < bars && sectionIndex < 240) {
     const [name, typedBars] = STRUCTURE[sectionIndex % STRUCTURE.length];
     const take = Math.min(typedBars, bars - barCursor);
     if (take <= 0) break;
