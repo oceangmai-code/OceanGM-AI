@@ -100,25 +100,9 @@
   }
 
   function linkify(text) {
-    var out = "";
-    var index = 0;
-    while (index < text.length) {
-      var open = text.indexOf("[", index);
-      if (open === -1) { out += text.slice(index); break; }
-      var close = text.indexOf("](", open + 1);
-      var end = close === -1 ? -1 : text.indexOf(")", close + 2);
-      var url = end === -1 ? "" : text.slice(close + 2, end);
-      var isHttp = url.slice(0, 7) === "http://" || url.slice(0, 8) === "https://";
-      if (close === -1 || end === -1 || !isHttp) {
-        out += text.slice(index, open + 1);
-        index = open + 1;
-        continue;
-      }
-      out += text.slice(index, open);
-      out += '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + text.slice(open + 1, close) + "</a>";
-      index = end + 1;
-    }
-    return bareLinks(out);
+    return bareLinks(text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, label, url) {
+      return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+    }));
   }
 
   function bareLinks(html) {
