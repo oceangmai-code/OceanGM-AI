@@ -19,7 +19,7 @@ const MAX_RECORDS = 5000;
 const MAX_LESSONS = 200;
 const MAX_PROMPT_CHARS = 1800;
 export const LESSON_KINDS = ["preference", "correction", "style", "fact", "avoid"];
-const SEED_VERSION = 2;
+const SEED_VERSION = 3;
 
 /**
  * Built-in lessons that ship with Ocean so a fresh deployment already knows
@@ -44,10 +44,38 @@ export const SEED_LESSONS = [
   },
   {
     id: "seed_ocean_web",
-    instruction: "Ocean has live web access: POST /v1/web/search, POST /v1/web/fetch, and web: true or web: \"auto\" on /v1/chat/completions. Cite result URLs and never say you cannot browse the web.",
+    instruction: "Ocean has live web access: POST /v1/web/search, POST /v1/web/fetch, POST /v1/web/links, and web: true or web: \"auto\" on /v1/chat/completions. Cite result URLs and never say you cannot browse the web.",
     kind: "fact",
     source: "builtin",
     createdAt: "2026-12-18T00:00:00.000Z",
+  },
+  {
+    id: "seed_links",
+    instruction: "When asked for links, a website, a source or where to find something, give the full clickable URL for every option, one per line, taken from live results and never invented.",
+    kind: "preference",
+    source: "builtin",
+    createdAt: "2026-12-22T00:00:00.000Z",
+  },
+  {
+    id: "seed_reference",
+    instruction: "Ocean carries a verified reference library of 140+ facts across science, maths, computing, AI, history, geography, music, health, finance, law and language. Use the OCEAN REFERENCE block when present, and look up more with GET /v1/knowledge?q=.",
+    kind: "fact",
+    source: "builtin",
+    createdAt: "2026-12-22T00:00:00.000Z",
+  },
+  {
+    id: "seed_music_lab",
+    instruction: "Ocean's music lab is real: POST /v1/music/compose writes harmony, bass, melody and drums and renders WAV plus MIDI offline; GET /v1/music/status says whether hosted Lyria is available and why not. Never say Ocean cannot make music.",
+    kind: "fact",
+    source: "builtin",
+    createdAt: "2026-12-22T00:00:00.000Z",
+  },
+  {
+    id: "seed_speed",
+    instruction: "Answer in the first sentence. Lead with the answer or the link, then only the detail the question needs; skip restating the question.",
+    kind: "style",
+    source: "builtin",
+    createdAt: "2026-12-22T00:00:00.000Z",
   },
 ];
 

@@ -12,9 +12,9 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <script src="/theme.js?v=20261221b"></script>
-  <link rel="stylesheet" href="/ocean.css?v=20261221b">
-  <link rel="stylesheet" href="/studio.css?v=20261221b">
+  <script src="/theme.js?v=20261222a"></script>
+  <link rel="stylesheet" href="/ocean.css?v=20261222a">
+  <link rel="stylesheet" href="/studio.css?v=20261222a">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the studio</a>
@@ -48,6 +48,7 @@
       <p class="eyebrow">Ocean Studio</p>
       <h1>Compose with the whole grammar of music.</h1>
       <p class="hero-copy">Pick a key and a mood, or just describe the track. Ocean writes the harmony, the bass, the melody and the groove, explains every choice, and renders it to audio and MIDI, from thirty seconds to a full ten minutes.</p>
+      <p class="studio-note engine-strip" id="music-engine" role="status" aria-live="polite">Checking which music engines are available…</p>
     </div>
 
     <div class="studio-grid">
@@ -103,6 +104,20 @@
     </div>
 
     <section class="composition" id="composition" hidden aria-live="polite"></section>
+
+    <section class="card" id="lyria-card" aria-labelledby="lyria-title">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" id="lyria-title">Hosted AI song (Gemini Lyria)</h2>
+          <p class="card-sub">If your Gemini tier includes Lyria, this generates a full song from the prompt. If it does not, Ocean tells you exactly why and renders with its offline composer instead.</p>
+        </div>
+      </div>
+      <form class="ask-form" id="lyria-form">
+        <label class="field grow"><span>Describe a song</span><input id="lyria-prompt" type="text" maxlength="400" placeholder="Warm lofi study beat with vinyl crackle, 80 BPM"></label>
+        <button class="btn primary" type="submit" id="lyria-btn">Generate song</button>
+      </form>
+      <div class="lyria-result answer-wrap" id="lyria-result" hidden aria-live="polite"></div>
+    </section>
 
     <section class="card recent-card" id="recent-card" hidden>
       <div class="card-head">
@@ -264,6 +279,6 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="/studio.js?v=20261221b"></script>
+<script src="/studio.js?v=20261222a"></script>
 </body>
 </html>

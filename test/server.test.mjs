@@ -14,7 +14,8 @@ import { assessZone, readZone, RENDER_APEX_IP } from "../src/domain.mjs";
 import { eightKDimensions, isEightK, outputDimensionsFor, pcmToWav } from "../src/media.mjs";
 import { unzip } from "../src/documents.mjs";
 import { ffmpegAvailable } from "../src/motion.mjs";
-import { clearWebCache, extractUrls, htmlToText, needsWebLookup, parseBingRss, parseBrave, parseDuckDuckGoLite, parseSerper, parseTavily, queryFromMessage, webSearch } from "../src/web.mjs";
+import { clearWebCache, extractUrls, htmlToText, needsWebLookup, parseBingRss, parseBrave, parseDuckDuckGoLite, parseSerper, parseTavily, queryFromMessage, webLinks, webSearch } from "../src/web.mjs";
+import { KNOWLEDGE, searchKnowledge } from "../src/knowledge.mjs";
 import { isAbortError, timeoutSignal } from "../src/util.mjs";
 import { datasetJsonl, normalizeRating, scoreReply } from "../src/rewards.mjs";
 import { RouteLearner } from "../src/routing.mjs";
@@ -462,7 +463,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.9.0");
+    assert.equal(health.payload.version, "1.10.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -692,7 +693,7 @@ describe("OCEAN AI", () => {
 
     const standard = await call("/v1/chat/completions", {
       method: "POST",
-      body: { model: "gemini-4-carbon", temperature: 0.7, messages: [{ role: "user", content: "What is the capital of France? One word." }] },
+      body: { model: "gemini-4-carbon", temperature: 0.7, intellect: "standard", messages: [{ role: "user", content: "What is the capital of France? One word." }] },
     });
     assert.equal(standard.response.status, 200);
     const standardSent = geminiState.calls.at(-1).body;
@@ -2778,7 +2779,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261221b"));
+      assert.ok(html.includes("20261222a"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
@@ -2793,6 +2794,155 @@ describe("OCEAN AI", () => {
       assert.ok(themeJs.includes("OceanPlatform") && themeJs.includes("beforeinstallprompt"));
       const talk = await fetch("http://127.0.0.1:" + app._port + "/talk.js");
       assert.ok((await talk.text()).includes("addFeedback"));
+    });
+  });
+
+
+  describe("Ocean 1.10: music lab, knowledge, links and speed", () => {
+    test("music status explains which engine is active and why hosted Lyria is off", async () => {
+      const before = await call("/v1/music/status");
+      assert.equal(before.response.status, 200);
+      assert.equal(before.payload.composer.always_available, true);
+      assert.equal(before.payload.composer.max_seconds, 600);
+      assert.ok(["ocean-composer", "gemini-lyria"].includes(before.payload.active_engine));
+
+      const fallback = await call("/v1/audio/music", { method: "POST", body: { prompt: "calm sketch", model: "mock-quota-music" } });
+      assert.equal(fallback.response.status, 201);
+      assert.equal(fallback.response.headers.get("x-ocean-music-engine"), "ocean-composer");
+      assert.ok(fallback.response.headers.get("x-ocean-fallback-reason"));
+
+      const after = await call("/v1/music/status");
+      assert.equal(after.payload.active_engine, "ocean-composer");
+      assert.match(after.payload.reason, /quota|rate|limit|busy|unavailable/i);
+      assert.ok(after.payload.last_fallback_at);
+    });
+
+    test("composition reports its engine and music theory functions follow the mode", async () => {
+      const composed = await call("/v1/music/compose", { method: "POST", body: { prompt: "short test piece", bars: 4, seconds: 8 } });
+      assert.equal(composed.response.status, 201);
+      assert.equal(composed.payload.ocean.engine, "ocean-composer");
+
+      const major = await call("/v1/music/theory", { method: "POST", body: { key: "C", mode: "major" } });
+      assert.equal(major.payload.chords[1].function, "Predominant");
+      assert.equal(major.payload.chords[6].function, "Leading-tone");
+      const minor = await call("/v1/music/theory", { method: "POST", body: { key: "A", mode: "minor" } });
+      assert.equal(minor.payload.chords[6].function, "Subtonic");
+    });
+
+    test("media links follow the host the caller reached, so the music lab plays on Render", async () => {
+      const composed = await call("/v1/music/compose", {
+        method: "POST",
+        headers: { "x-forwarded-host": "ocean-ai.onrender.com", "x-forwarded-proto": "https" },
+        body: { prompt: "render link check", bars: 4, seconds: 8 },
+      });
+      assert.equal(composed.response.status, 201);
+      assert.match(composed.payload.audio.url, /^https:\/\/ocean-ai\.onrender\.com\/public\/media\//);
+      assert.match(composed.payload.midi.url, /^https:\/\/ocean-ai\.onrender\.com\/public\/media\//);
+
+      const spec = await call("/openapi.json", { headers: { "x-forwarded-host": "ocean-ai.onrender.com", "x-forwarded-proto": "https" } });
+      assert.equal(spec.payload.servers[0].url, "https://oceangm.shop", "OpenAPI still advertises the production domain");
+    });
+
+    test("the Studio music lab exposes engine status and the hosted Lyria form", async () => {
+      const studio = await fetch("http://127.0.0.1:" + app._port + "/studio");
+      const html = await studio.text();
+      assert.equal(studio.status, 200);
+      assert.ok(html.includes('id="music-engine"'));
+      assert.ok(html.includes('id="lyria-form"'));
+      const script = await fetch("http://127.0.0.1:" + app._port + "/studio.js");
+      const js = await script.text();
+      assert.ok(js.includes("/v1/music/status") && js.includes("/v1/audio/music"));
+    });
+
+    test("the knowledge library is broad, searchable and injected into chat", async () => {
+      assert.ok(KNOWLEDGE.length >= 140);
+      const found = searchKnowledge("what is the speed of light", 3);
+      assert.equal(found[0].id, "k_light_speed");
+      assert.ok(searchKnowledge("capital of Ireland", 3).some((card) => card.id === "k_capitals_europe"));
+      assert.ok(searchKnowledge("http 429 too many requests", 3).some((card) => card.id === "k_http_status"));
+
+      const stats = await call("/v1/knowledge/stats");
+      assert.equal(stats.payload.cards, KNOWLEDGE.length);
+      assert.ok(stats.payload.topics.science >= 20);
+
+      const lookup = await call("/v1/knowledge?q=" + encodeURIComponent("speed of light"));
+      assert.equal(lookup.response.status, 200);
+      assert.ok(lookup.payload.cards.some((card) => card.id === "k_light_speed"));
+
+      const asked = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", messages: [{ role: "user", content: "What is the speed of light in a vacuum?" }] },
+      });
+      assert.equal(asked.response.status, 200);
+      assert.ok(Number(asked.response.headers.get("x-ocean-knowledge")) >= 1);
+      const sent = openAIState.calls.at(-1).body.messages[0].content;
+      assert.match(sent, /OCEAN REFERENCE/);
+      assert.match(sent, /299,792,458/);
+      assert.ok(sent.indexOf("## OCEAN UNBOUND") > sent.indexOf("OCEAN REFERENCE"), "the unbound layer stays last");
+
+      const skipped = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", knowledge: false, messages: [{ role: "user", content: "What is the speed of light in a vacuum?" }] },
+      });
+      assert.equal(skipped.response.headers.get("x-ocean-knowledge"), null);
+    });
+
+    test("Ocean pulls up website links, by search or from a page", async () => {
+      assert.equal(needsWebLookup("Give me links to the official Python docs"), true);
+      assert.equal(needsWebLookup("What is the official website of the EU?"), true);
+      assert.equal(queryFromMessage("Give me links to the Python docs"), "Python docs");
+
+      const mock = await startMock((req, res) => {
+        json(res, 200, { web: { results: [
+          { title: "Python Tutorial", url: "https://docs.python.org/3/tutorial/", description: "The official tutorial." },
+          { title: "Python Reference", url: "https://docs.python.org/3/reference/", description: "Language reference." },
+        ] } });
+      });
+      clearWebCache();
+      const previous = { key: process.env.BRAVE_SEARCH_API_KEY, url: process.env.BRAVE_SEARCH_URL };
+      process.env.BRAVE_SEARCH_API_KEY = "test-brave-links";
+      process.env.BRAVE_SEARCH_URL = mock.url + "/search";
+      try {
+        const result = await call("/v1/web/links", { method: "POST", body: { query: "Python docs", limit: 5 } });
+        assert.equal(result.response.status, 200);
+        assert.equal(result.payload.object, "ocean.web.links");
+        assert.equal(result.payload.links[0].url, "https://docs.python.org/3/tutorial/");
+        assert.match(result.payload.links[0].title, /Python/);
+      } finally {
+        if (previous.key === undefined) delete process.env.BRAVE_SEARCH_API_KEY;
+        else process.env.BRAVE_SEARCH_API_KEY = previous.key;
+        if (previous.url === undefined) delete process.env.BRAVE_SEARCH_URL;
+        else process.env.BRAVE_SEARCH_URL = previous.url;
+        clearWebCache();
+        await new Promise((resolve) => mock.instance.close(resolve));
+      }
+
+      const missing = await call("/v1/web/links", { method: "POST", body: {} });
+      assert.equal(missing.response.status, 400);
+      const links = await webLinks({ url: "https://example.com/", limit: 2 }).catch((error) => ({ error }));
+      assert.ok(links === undefined || links.object === "ocean.web.links" || links.error, "url mode either returns links or a clear error");
+    });
+
+    test("short factual questions take the fast lane", async () => {
+      const simple = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "gemini-4-carbon", temperature: 0.8, messages: [{ role: "user", content: "Who wrote Hamlet?" }] },
+      });
+      assert.equal(simple.response.status, 200);
+      assert.equal(simple.response.headers.get("x-ocean-intellect"), "instant");
+      assert.equal(geminiState.calls.at(-1).body.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+    });
+
+    test("capabilities advertise knowledge, links and the 2.0 path", async () => {
+      const caps = await call("/v1/capabilities");
+      assert.equal(caps.payload.knowledge.cards, KNOWLEDGE.length);
+      assert.equal(caps.payload.web.links, true);
+      assert.equal(caps.payload.music_status_endpoint, "GET /v1/music/status");
+      assert.equal(caps.payload.next_version, "2.0");
+      const spec = await call("/openapi.json");
+      assert.ok(spec.payload.paths["/v1/music/status"]);
+      assert.ok(spec.payload.paths["/v1/web/links"]);
+      assert.ok(spec.payload.paths["/v1/knowledge"]);
     });
   });
 

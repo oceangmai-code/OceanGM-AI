@@ -360,3 +360,9 @@
 @media (prefers-reduced-motion: reduce) {
   .thinking-dots::after { animation: none; width: 1.2em; }
 }
+
+.engine-strip { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.08)); color: var(--text, inherit); font-size: .82rem; }
+.lyria-result { margin-top: 14px; }
+.lyria-result audio { width: 100%; margin-bottom: 8px; }
+.reader-links { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); display: flex; flex-direction: column; gap: 6px; }
+.reader-links a { color: var(--accent, #2563eb); text-decoration: underline; text-underline-offset: 2px; font-size: .85rem; word-break: break-word; }

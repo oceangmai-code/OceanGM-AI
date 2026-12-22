@@ -118,7 +118,15 @@
       out += '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + text.slice(open + 1, close) + "</a>";
       index = end + 1;
     }
-    return out;
+    return bareLinks(out);
+  }
+
+  function bareLinks(html) {
+    return html.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|(https?:\/\/[^\s<>"']+)/g, function (match, anchor, url) {
+      if (anchor) return anchor;
+      var clean = url.replace(/[.,;:!?)]+$/, "");
+      return '<a href="' + clean + '" target="_blank" rel="noopener noreferrer">' + clean + "</a>" + url.slice(clean.length);
+    });
   }
 
   function inlineMd(text) {
@@ -490,14 +498,12 @@
     }
   }
 
-  async function pickMusicFile(event) {
-    var input = event.target;
-    var chip = $("#music-file-chip");
-    var entry = await attachTo("musicFile", input, chip, null);
-    if (!entry) { state.musicFile = null; renderMusicChip(); return; }
-    state.musicFile = entry;
-    renderMusicChip();
+  async function pickOneFile(slot, event, chipSel, after) {
+    var entry = await attachTo(slot, event.target, $(chipSel), null);
+    state[slot] = entry || null;
+    after();
   }
+  function pickMusicFile(event) { return pickOneFile("musicFile", event, "#music-file-chip", renderMusicChip); }
 
   function renderMusicChip() {
     renderUploadChip($("#music-file-chip"), state.musicFile, function () {
@@ -508,14 +514,7 @@
     if (analyze) analyze.hidden = !state.musicFile;
   }
 
-  async function pickWebFile(event) {
-    var input = event.target;
-    var chip = $("#web-file-chip");
-    var entry = await attachTo("webFile", input, chip, null);
-    if (!entry) { state.webFile = null; renderWebChip(); return; }
-    state.webFile = entry;
-    renderWebChip();
-  }
+  function pickWebFile(event) { return pickOneFile("webFile", event, "#web-file-chip", renderWebChip); }
 
   function renderWebChip() {
     renderUploadChip($("#web-file-chip"), state.webFile, function () {
@@ -583,6 +582,51 @@
         (file.uploading ? "" : '<button class="btn ghost sm" type="button" data-remove-upload="' + index + '">Remove</button>') +
         '</div>';
     }).join("");
+  }
+
+  /* ---------------- engines ---------------- */
+  async function loadMusicStatus() {
+    var el = $("#music-engine");
+    if (!el) return;
+    try {
+      var data = await api("/v1/music/status");
+      state.musicStatus = data;
+      el.textContent = data.active_engine === "gemini-lyria"
+        ? "Music engines: Gemini Lyria last succeeded · Ocean's offline composer is always available as backup."
+        : "Music engines: Ocean's offline composer is ready (WAV + MIDI, up to 10 minutes). Hosted Lyria: " + (data.reason || "not available on this key.");
+    } catch (error) {
+      el.textContent = "Ocean's offline composer is ready: WAV and MIDI up to 10 minutes, no key or bill needed.";
+    }
+  }
+
+  async function generateLyria(event) {
+    if (event) event.preventDefault();
+    var prompt = $("#lyria-prompt").value.trim();
+    if (!prompt) { toast("Describe the song first."); return; }
+    var button = $("#lyria-btn");
+    var host = $("#lyria-result");
+    host.hidden = false;
+    host.innerHTML = '<p class="muted">Asking Gemini Lyria<span class="thinking-dots"></span></p>';
+    setBusy(button, true, "Generate song", "Generating…");
+    var started = Date.now();
+    try {
+      var seconds = Math.min(120, Math.max(8, Number($("#c-seconds").value) || 30));
+      var data = await api("/v1/audio/music", { method: "POST", body: { prompt: prompt, seconds: seconds } });
+      var fallback = Boolean(data.ocean && data.ocean.fallback);
+      var reason = data.ocean && data.ocean.fallback_reason;
+      var took = ((Date.now() - started) / 1000).toFixed(1);
+      host.innerHTML =
+        '<audio controls preload="metadata" src="' + esc(data.url) + '"></audio>' +
+        '<div class="comp-actions"><a class="btn ghost sm" href="' + esc(data.url) + '" download>Download WAV</a></div>' +
+        '<p class="source-line">' + (fallback
+          ? "Rendered by Ocean's offline composer in " + esc(took) + "s because: " + esc(reason || "hosted Lyria was unavailable")
+          : "Rendered by Gemini Lyria in " + esc(took) + "s.") + "</p>";
+      loadMusicStatus();
+    } catch (error) {
+      host.innerHTML = '<p class="muted">' + esc(error.message) + "</p>";
+    } finally {
+      setBusy(button, false, "Generate song", "Generating…");
+    }
   }
 
   /* ---------------- compose ---------------- */
@@ -793,7 +837,13 @@
     try {
       var page = await api("/v1/web/fetch", { method: "POST", body: { url: url, max_chars: 16000 } });
       sub.textContent = page.title + " - " + page.url;
-      host.innerHTML = '<div class="reader-meta">' + esc(page.url) + (page.truncated ? " - truncated" : "") + "</div>" + esc(page.text);
+      var links = Array.isArray(page.links) ? page.links.slice(0, 12) : [];
+      var linksHtml = links.length
+        ? '<div class="reader-links"><strong>Links on this page</strong>' + links.map(function (link) {
+            return '<a href="' + esc(link.url) + '" target="_blank" rel="noopener noreferrer">' + esc(link.title || link.url) + "</a>";
+          }).join("") + "</div>"
+        : "";
+      host.innerHTML = '<div class="reader-meta">' + esc(page.url) + (page.truncated ? " - truncated" : "") + "</div>" + esc(page.text) + linksHtml;
       state.readerText = page.title + "\n" + page.url + "\n\n" + page.text;
       copy.hidden = false;
     } catch (error) {
@@ -1175,6 +1225,8 @@
     syncDurationChips();
 
     $("#compose-form").addEventListener("submit", compose);
+    var lyriaForm = $("#lyria-form");
+    if (lyriaForm) lyriaForm.addEventListener("submit", generateLyria);
     $("#t-key").addEventListener("change", loadTheory);
     $("#t-mode").addEventListener("change", loadTheory);
     $("#t-seventh").addEventListener("change", loadTheory);
@@ -1293,7 +1345,7 @@
     token();
     checkKey().then(function (ok) {
       if (!ok) openKeyDialog();
-      else loadTheory();
+      else { loadTheory(); loadMusicStatus(); }
     });
 
     var hash = location.hash.replace("#", "");

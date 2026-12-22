@@ -74,14 +74,23 @@ export function withPersona(messages) {
  * is present the policy is inserted just before it, so the unbound layer stays
  * the final block the model reads.
  */
-export function withRewardPolicy(messages, policyText) {
-  if (!policyText || !Array.isArray(messages) || messages.length === 0) return messages;
+function insertBeforeUnbound(messages, blockText) {
+  if (!blockText || !Array.isArray(messages) || messages.length === 0) return messages;
   const index = messages.findIndex((item) => item && (item.role === "system" || item.role === "developer"));
   if (index === -1) return messages;
   const existing = String(messages[index].content || "");
   const markerAt = existing.indexOf(UNBOUND_MARKER);
   const content = markerAt === -1
-    ? (existing ? existing + "\n\n" : "") + policyText
-    : existing.slice(0, markerAt) + policyText + "\n\n" + existing.slice(markerAt);
+    ? (existing ? existing + "\n\n" : "") + blockText
+    : existing.slice(0, markerAt) + blockText + "\n\n" + existing.slice(markerAt);
   return messages.map((message, i) => (i === index ? { ...message, content } : message));
+}
+
+export function withRewardPolicy(messages, policyText) {
+  return insertBeforeUnbound(messages, policyText);
+}
+
+/** Insert a knowledge block into the leading system message, ahead of OCEAN UNBOUND. */
+export function withKnowledge(messages, blockText) {
+  return insertBeforeUnbound(messages, blockText);
 }

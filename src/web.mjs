@@ -21,6 +21,7 @@ const CACHE_LIMIT = 120;
 export const WEB_SYSTEM = [
   "You have live web results in this conversation, retrieved just now. Use them as evidence.",
   "Cite the exact URL for any fact you take from a result, in the form [title](url), and never invent a URL or a fact a result does not state.",
+  "When the user asks for a link, website, source or where to find something, give the full clickable URL from the results, one per line.",
   "If the results disagree, say so and prefer the primary source. If they do not answer the question, say that and answer from your own knowledge, clearly marked as such.",
   "Today's date is in the evidence block. Treat anything older than your training data as potentially out of date and rely on the fetched page.",
 ].join("\n");
@@ -542,7 +543,7 @@ export function needsWebLookup(text) {
   const t = String(text || "").trim().toLowerCase();
   if (t.length < 8) return false;
   if (/https?:\/\/\S+/.test(t)) return true;
-  if (/\b(search|google|look ?up|check online|on the web|browse|find online)\b/.test(t)) return true;
+  if (/\b(search|google|look ?up|check online|on the web|browse|find online|links?|urls?|websites?|official site|homepage)\b/.test(t)) return true;
   if (/\b(latest|newest|today|tonight|yesterday|tomorrow|right now|currently|current|recent|recently|this (week|month|year)|news|headlines?|weather|forecast|price|prices|stock price|exchange rate|score|scores|who won|released?|launched?|updated?|version|as of)\b/.test(t)) return true;
   if (/\b20(2[5-9]|3\d)\b/.test(t)) return true;
   return false;
@@ -551,12 +552,48 @@ export function needsWebLookup(text) {
 /** Turn a chat question into a tighter search query: drop leading question filler and trailing punctuation. */
 export function queryFromMessage(text) {
   return String(text || "")
-    .replace(/^\s*(?:hey|ok(?:ay)?|please)?\s*(?:can you |could you |would you )?(?:search(?: the web)?(?: for)?|look ?up|google|check online|find online|tell me(?: about)?|what(?:'s| is)|who(?:'s| is)|when (?:is|was|did)|where (?:is|are)|how (?:much|many) (?:is|are|does))\s+/i, "")
+    .replace(/^\s*(?:hey|ok(?:ay)?|please)?\s*(?:can you |could you |would you )?(?:search(?: the web)?(?: for)?|look ?up|google|check online|find online|tell me(?: about)?|show me|give me|find(?: me)?|get(?: me)?|pull up|what(?:'s| is)|who(?:'s| is)|when (?:is|was|did)|where (?:is|are)|how (?:much|many) (?:is|are|does))\s+/i, "")
+    .replace(/^(?:the\s+)?(?:official\s+)?(?:website|site|homepage|links?|urls?)(?:\s+(?:for|to|of|about))?\s+/i, "")
     .replace(/^the\s+/i, "")
     .replace(/\s+/g, " ")
     .replace(/[?!.]+$/g, "")
     .trim()
     .slice(0, 300);
+}
+
+/**
+ * Pull up links. Given a URL, return the links found on that page; given a
+ * query, return the search results as ready-to-click links. Optionally read
+ * the top results too, so callers get deeper links as well.
+ */
+export async function webLinks({ query = "", url = "", limit = 8, deep = false } = {}) {
+  const count = Math.max(1, Math.min(20, Number(limit) || 8));
+  const targetUrl = String(url || "").trim();
+  if (targetUrl) {
+    const page = await fetchWebPage(targetUrl, { maxChars: 2000 });
+    const links = (page.links || []).slice(0, count).map((link) => ({ title: link.title, url: link.url, source: "page" }));
+    return { object: "ocean.web.links", query: page.title, url: page.url, source: "page", fetched_at: new Date().toISOString(), links };
+  }
+  const q = String(query || "").trim();
+  if (!q) throw new Error("A query or url is required.");
+  const search = await webSearch(q, { limit: count });
+  const links = search.results.slice(0, count).map((result) => ({
+    title: result.title, url: result.url, snippet: result.snippet || "", source: result.source || search.source,
+  }));
+  if (deep && links.length) {
+    const extra = await Promise.all(
+      links.slice(0, 2).map((link) => fetchWebPage(link.url, { maxChars: 1200 }).then((page) => page.links || []).catch(() => []))
+    );
+    const seen = new Set(links.map((link) => link.url));
+    for (const group of extra) {
+      for (const link of group) {
+        if (links.length >= count + 8 || seen.has(link.url)) continue;
+        seen.add(link.url);
+        links.push({ title: link.title, url: link.url, snippet: "", source: "page" });
+      }
+    }
+  }
+  return { object: "ocean.web.links", query: search.query || q, source: search.source, fetched_at: search.fetched_at || new Date().toISOString(), links };
 }
 
 /**

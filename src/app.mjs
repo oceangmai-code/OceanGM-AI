@@ -44,12 +44,13 @@ import { FileStore, MAX_FILE_BYTES, MAX_MEDIA_SECONDS, parseDataUri, parseMultip
 import { DOCUMENT_FORMATS, buildDocument, normalizeFormat, safeFilename } from "./documents.mjs";
 import { renderComposition, renderMusic } from "./synth.mjs";
 import { buildMuseSystem, normalizeMusePlan, publicMusePlan, sanitizeDevice } from "./muse.mjs";
-import { withPersona, withRewardPolicy } from "./persona.mjs";
+import { withKnowledge, withPersona, withRewardPolicy } from "./persona.mjs";
 import { RewardStore, datasetJsonl } from "./rewards.mjs";
 import { RouteLearner } from "./routing.mjs";
 import { PLANS, WaitlistStore, createCheckoutSession, normalizePlan, planLimits, publicPlans } from "./plans.mjs";
 import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChord } from "./music.mjs";
-import { WEB_SYSTEM, autoWebLookup, fetchWebPage, needsWebLookup, webEvidence, webResearch, webSearch } from "./web.mjs";
+import { WEB_SYSTEM, autoWebLookup, fetchWebPage, needsWebLookup, webEvidence, webLinks, webResearch, webSearch } from "./web.mjs";
+import { KNOWLEDGE_VERSION, knowledgeBlock, knowledgeStats, searchKnowledge } from "./knowledge.mjs";
 import { agentFilePath, deleteWorkspaceFile, runAgent, workspaceFiles } from "./agent.mjs";
 import { deliberate } from "./deliberate.mjs";
 import {
@@ -129,6 +130,7 @@ class App {
     this.rewards = new RewardStore(this.config._dir);
     this.router = new RouteLearner(this.config._dir);
     this.waitlist = new WaitlistStore(path.join(this.config._dir, "waitlist.ndjson"));
+    this.musicEngineStatus = { last_engine: null, last_fallback_reason: null, last_fallback_at: null, last_success_at: null };
     this.routes = this.buildRoutes();
   }
 
@@ -151,77 +153,53 @@ class App {
   }
 
   buildRoutes() {
+    // Compact table: get/post/patch/del with optional flags; auth is on unless listed in PUBLIC.
+    const PUBLIC = new Set(["/healthz", "/readyz", "/public/status", "/openapi.json", "/v1/capabilities", "/v1/plans", "/v1/waitlist", "/v1/checkout", "/public/media/:id"]);
+    const route = (method, path, handler, extra = {}) => ({
+      method, path, handler,
+      auth: extra.auth ?? !PUBLIC.has(path),
+      ...(extra.body ? { body: true } : {}),
+      ...(extra.admin ? { admin: true } : {}),
+    });
+    const get = (path, handler, extra) => route("GET", path, handler, extra);
+    // POST with a JSON body by default; pass { json: false } for multipart or no-body routes.
+    const post = (path, handler, extra = {}) => route("POST", path, handler, { ...(extra.json === false ? {} : { body: true }), ...extra });
+    const patch = (path, handler, extra) => route("PATCH", path, handler, { body: true, ...extra });
+    const del = (path, handler) => route("DELETE", path, handler);
+    const admin = { admin: true };
     return [
-      { method: "GET", path: "/healthz", auth: false, handler: this.healthz },
-      { method: "GET", path: "/readyz", auth: false, handler: this.readyz },
-      { method: "GET", path: "/public/status", auth: false, handler: this.publicStatus },
-      { method: "GET", path: "/openapi.json", auth: false, handler: this.openapi },
-      { method: "GET", path: "/v1/models", auth: true, handler: this.listModels },
-      { method: "GET", path: "/v1/models/:id", auth: true, handler: this.getModel },
-      { method: "GET", path: "/v1/capabilities", auth: false, handler: this.capabilities },
-      { method: "POST", path: "/v1/chat/completions", auth: true, body: true, handler: this.chatCompletions },
-      { method: "POST", path: "/v1/embeddings", auth: true, body: true, handler: this.embeddings },
-      { method: "POST", path: "/v1/files", auth: true, handler: this.uploadFile },
-      { method: "GET", path: "/v1/files", auth: true, handler: this.listFiles },
-      { method: "GET", path: "/v1/files/:id", auth: true, handler: this.getFile },
-      { method: "GET", path: "/v1/files/:id/content", auth: true, handler: this.fileContent },
-      { method: "DELETE", path: "/v1/files/:id", auth: true, handler: this.deleteFile },
-      { method: "POST", path: "/v1/generate", auth: true, body: true, handler: this.generate },
-      { method: "POST", path: "/v1/images/generations", auth: true, body: true, handler: this.generateImages },
-      { method: "POST", path: "/v1/audio/speech", auth: true, body: true, handler: this.speech },
-      { method: "POST", path: "/v1/audio/music", auth: true, body: true, handler: this.music },
-      { method: "POST", path: "/v1/music/compose", auth: true, body: true, handler: this.musicCompose },
-      { method: "POST", path: "/v1/music/ask", auth: true, body: true, handler: this.musicAsk },
-      { method: "POST", path: "/v1/music/theory", auth: true, body: true, handler: this.musicTheory },
-      { method: "POST", path: "/v1/web/search", auth: true, body: true, handler: this.webSearchRoute },
-      { method: "POST", path: "/v1/web/fetch", auth: true, body: true, handler: this.webFetchRoute },
-      { method: "POST", path: "/v1/agent", auth: true, body: true, handler: this.agentRoute },
-      { method: "GET", path: "/v1/agent/files", auth: true, handler: this.agentFiles },
-      { method: "GET", path: "/v1/agent/file", auth: true, handler: this.agentFile },
-      { method: "DELETE", path: "/v1/agent/file", auth: true, handler: this.agentFileDelete },
-      { method: "POST", path: "/v1/videos/generations", auth: true, body: true, handler: this.startVideo },
-      { method: "GET", path: "/v1/videos", auth: true, handler: this.listVideos },
-      { method: "GET", path: "/v1/videos/:id", auth: true, handler: this.getVideo },
-      { method: "POST", path: "/v1/files/generate", auth: true, body: true, handler: this.generateFile },
-      { method: "POST", path: "/v1/muse", auth: true, body: true, handler: this.muse },
-      { method: "GET", path: "/v1/creations", auth: true, handler: this.listCreations },
-      { method: "GET", path: "/v1/plans", auth: false, handler: this.plans },
-      { method: "POST", path: "/v1/waitlist", auth: false, body: true, handler: this.waitlistJoin },
-      { method: "POST", path: "/v1/checkout", auth: false, body: true, handler: this.checkout },
-      { method: "POST", path: "/v1/feedback", auth: true, body: true, handler: this.feedback },
-      { method: "GET", path: "/v1/rewards", auth: true, handler: this.rewardStats },
-      { method: "GET", path: "/v1/rewards/dataset", auth: true, handler: this.rewardDataset },
-      { method: "POST", path: "/v1/rewards/train", auth: true, admin: true, handler: this.rewardTrain },
-      { method: "GET", path: "/v1/teaching", auth: true, handler: this.listTeaching },
-      { method: "POST", path: "/v1/teach", auth: true, body: true, handler: this.addTeaching },
-      { method: "DELETE", path: "/v1/teaching/:id", auth: true, handler: this.deleteTeaching },
-      { method: "GET", path: "/public/media/:id", auth: false, handler: this.publicMedia },
-      { method: "GET", path: "/v1/me", auth: true, handler: this.me },
-      { method: "GET", path: "/v1/usage", auth: true, handler: this.myUsage },
-      { method: "GET", path: "/v1/requests", auth: true, handler: this.myRequests },
-      { method: "GET", path: "/admin/overview", auth: true, admin: true, handler: this.adminOverview },
-      { method: "GET", path: "/admin/keys", auth: true, admin: true, handler: this.adminKeys },
-      { method: "POST", path: "/admin/keys", auth: true, admin: true, body: true, handler: this.adminKeyCreate },
-      { method: "PATCH", path: "/admin/keys/:id", auth: true, admin: true, body: true, handler: this.adminKeyUpdate },
-      { method: "DELETE", path: "/admin/keys/:id", auth: true, admin: true, handler: this.adminKeyRevoke },
-      { method: "POST", path: "/admin/keys/:id/rotate", auth: true, admin: true, handler: this.adminKeyRotate },
-      { method: "GET", path: "/admin/config", auth: true, admin: true, handler: this.adminConfig },
-      { method: "PATCH", path: "/admin/config", auth: true, admin: true, body: true, handler: this.adminConfigPatch },
-      { method: "POST", path: "/admin/providers/:id", auth: true, admin: true, body: true, handler: this.adminProviderUpdate },
-      { method: "POST", path: "/admin/providers/:id/test", auth: true, admin: true, handler: this.adminProviderTest },
-      { method: "GET", path: "/admin/brain", auth: true, admin: true, handler: this.adminBrain },
-      { method: "POST", path: "/admin/brain", auth: true, admin: true, body: true, handler: this.adminBrainUpdate },
-      { method: "POST", path: "/admin/brain/test", auth: true, admin: true, handler: this.adminBrainTest },
-      { method: "GET", path: "/admin/requests", auth: true, admin: true, handler: this.adminRequests },
-      { method: "GET", path: "/admin/usage", auth: true, admin: true, handler: this.adminUsage },
-      { method: "GET", path: "/admin/usage/export", auth: true, admin: true, handler: this.adminUsageExport },
-      { method: "POST", path: "/admin/cache/clear", auth: true, admin: true, handler: this.adminCacheClear },
-      { method: "POST", path: "/admin/catalogs/refresh", auth: true, admin: true, handler: this.adminCatalogRefresh },
-      { method: "GET", path: "/admin/keys/:id/reveal", auth: true, admin: true, handler: this.adminKeyReveal },
-      { method: "GET", path: "/admin/sessions", auth: true, admin: true, handler: this.adminSessions },
-      { method: "POST", path: "/admin/sessions", auth: true, admin: true, body: true, handler: this.adminSessionCreate },
-      { method: "DELETE", path: "/admin/sessions/:id", auth: true, admin: true, handler: this.adminSessionRevoke },
-    ];
+      get("/healthz", this.healthz), get("/readyz", this.readyz), get("/public/status", this.publicStatus), get("/openapi.json", this.openapi),
+      get("/v1/models", this.listModels), get("/v1/models/:id", this.getModel), get("/v1/capabilities", this.capabilities),
+      post("/v1/chat/completions", this.chatCompletions), post("/v1/embeddings", this.embeddings), post("/v1/generate", this.generate),
+      post("/v1/files", this.uploadFile, { json: false }), get("/v1/files", this.listFiles), get("/v1/files/:id", this.getFile),
+      get("/v1/files/:id/content", this.fileContent), del("/v1/files/:id", this.deleteFile), post("/v1/files/generate", this.generateFile),
+      post("/v1/images/generations", this.generateImages), post("/v1/audio/speech", this.speech), post("/v1/audio/music", this.music),
+      post("/v1/music/compose", this.musicCompose), post("/v1/music/ask", this.musicAsk), post("/v1/music/theory", this.musicTheory),
+      get("/v1/music/status", this.musicStatus),
+      post("/v1/web/search", this.webSearchRoute), post("/v1/web/fetch", this.webFetchRoute), post("/v1/web/links", this.webLinksRoute),
+      get("/v1/knowledge", this.knowledgeRoute), get("/v1/knowledge/stats", this.knowledgeStatsRoute),
+      post("/v1/agent", this.agentRoute), get("/v1/agent/files", this.agentFiles), get("/v1/agent/file", this.agentFile), del("/v1/agent/file", this.agentFileDelete),
+      post("/v1/videos/generations", this.startVideo), get("/v1/videos", this.listVideos), get("/v1/videos/:id", this.getVideo),
+      post("/v1/muse", this.muse), get("/v1/creations", this.listCreations), get("/v1/plans", this.plans),
+      post("/v1/waitlist", this.waitlistJoin, { body: true }), post("/v1/checkout", this.checkout, { body: true }),
+      post("/v1/feedback", this.feedback), get("/v1/rewards", this.rewardStats), get("/v1/rewards/dataset", this.rewardDataset),
+      post("/v1/rewards/train", this.rewardTrain, { ...admin, json: false }),
+      get("/v1/teaching", this.listTeaching), post("/v1/teach", this.addTeaching), del("/v1/teaching/:id", this.deleteTeaching),
+      get("/public/media/:id", this.publicMedia), get("/v1/me", this.me), get("/v1/usage", this.myUsage), get("/v1/requests", this.myRequests),
+      get("/admin/overview", this.adminOverview, admin), get("/admin/keys", this.adminKeys, admin), post("/admin/keys", this.adminKeyCreate, admin),
+      patch("/admin/keys/:id", this.adminKeyUpdate, admin), del("/admin/keys/:id", this.adminKeyRevoke), post("/admin/keys/:id/rotate", this.adminKeyRotate, { ...admin, json: false }),
+      get("/admin/config", this.adminConfig, admin), patch("/admin/config", this.adminConfigPatch, admin),
+      post("/admin/providers/:id", this.adminProviderUpdate, admin), post("/admin/providers/:id/test", this.adminProviderTest, { ...admin, json: false }),
+      get("/admin/brain", this.adminBrain, admin), post("/admin/brain", this.adminBrainUpdate, admin), post("/admin/brain/test", this.adminBrainTest, { ...admin, json: false }),
+      get("/admin/requests", this.adminRequests, admin), get("/admin/usage", this.adminUsage, admin), get("/admin/usage/export", this.adminUsageExport, admin),
+      post("/admin/cache/clear", this.adminCacheClear, { ...admin, json: false }), post("/admin/catalogs/refresh", this.adminCatalogRefresh, { ...admin, json: false }),
+      get("/admin/keys/:id/reveal", this.adminKeyReveal, admin), get("/admin/sessions", this.adminSessions, admin),
+      post("/admin/sessions", this.adminSessionCreate, admin), del("/admin/sessions/:id", this.adminSessionRevoke),
+    ].map((item) => {
+      // Admin routes are also auth:true.
+      if (item.admin) item.auth = true;
+      return item;
+    });
   }
 
   async handle(req, res) {
@@ -500,6 +478,14 @@ class App {
           log("warn", "web lookup failed", { error: error?.message || String(error) });
           ctx.res.setHeader("x-ocean-web", "unavailable");
         }
+      }
+    }
+    if (body.knowledge !== false) {
+      const ask = lastUserText(body.messages);
+      const cards = ask ? searchKnowledge(ask, 4) : [];
+      if (cards.length) {
+        body.messages = withKnowledge(body.messages, knowledgeBlock(cards));
+        ctx.res.setHeader("x-ocean-knowledge", String(cards.length));
       }
     }
     const requested = String(body.model || this.config.defaultModel || "ocean").slice(0, 200);
@@ -1696,7 +1682,19 @@ class App {
       owner: ctx.record.id,
       purpose: "generated-music",
     });
-    if (!usedFallback) this.markProvider("gemini", null);
+    if (usedFallback) {
+      this.musicEngineStatus = {
+        ...this.musicEngineStatus,
+        last_engine: synth && body.composition ? "ocean-composer" : "ocean-synth",
+        last_fallback_reason: fallbackReason ? String(fallbackReason).slice(0, 500) : "Fallback renderer used.",
+        last_fallback_at: new Date().toISOString(),
+      };
+    } else {
+      this.musicEngineStatus = { ...this.musicEngineStatus, last_engine: "gemini-lyria", last_success_at: new Date().toISOString() };
+      this.markProvider("gemini", null);
+    }
+    ctx.res.setHeader("x-ocean-music-engine", usedFallback ? "ocean-composer" : "gemini-lyria");
+    if (fallbackReason) ctx.res.setHeader("x-ocean-fallback-reason", String(fallbackReason).replace(/[\r\n]+/g, " ").slice(0, 300));
     this.recordUsage({
       record: ctx.record, model: requested, upstream: usedFallback ? "ocean-synth" : MEDIA_ALIASES[requested]?.upstream || requested, provider: usedFallback ? "ocean" : "gemini", usage: result.usage || null,
       latencyMs: Date.now() - started, status: 200, stream: false, cached: false, requestId: ctx.requestId, body, text: "",
@@ -1788,7 +1786,42 @@ class App {
         mime: "audio/midi",
         bytes: midiMeta.bytes,
       },
-      ocean: { request_id: ctx.requestId, provider: "ocean-composer", offline: true },
+      ocean: { request_id: ctx.requestId, provider: "ocean-composer", engine: "ocean-composer", offline: true },
+    });
+  }
+
+  async musicStatus(ctx) {
+    const geminiUsable = usable(this.providers.gemini);
+    const catalog = Array.isArray(this.catalogs.gemini) ? this.catalogs.gemini : [];
+    const lyriaListed = catalog.filter((model) => /lyria/i.test(String(model?.id || ""))).map((model) => model.id);
+    const last = this.musicEngineStatus || {};
+    let hostedReady = false;
+    let reason = null;
+    if (!geminiUsable) {
+      reason = "No Gemini key is configured, so hosted Lyria music is off. Ocean's offline composer still renders full tracks.";
+    } else if (last.last_engine === "gemini-lyria") {
+      hostedReady = true;
+    } else if (last.last_fallback_reason) {
+      reason = last.last_fallback_reason;
+    } else {
+      reason = "Hosted Lyria has not been used yet. The free Gemini tier returns a limit of 0 for Lyria; if yours does, Ocean's offline composer renders instead and records the reason here.";
+    }
+    sendJson(ctx.res, 200, {
+      object: "ocean.music.status",
+      version: VERSION,
+      composer: { engine: "ocean-composer", offline: true, max_seconds: 600, formats: ["audio/wav", "audio/midi"], always_available: true },
+      hosted: {
+        engine: "gemini-lyria",
+        provider_ready: geminiUsable,
+        listed_models: lyriaListed,
+        ready: hostedReady,
+        endpoint: "POST /v1/audio/music",
+      },
+      active_engine: hostedReady ? "gemini-lyria" : "ocean-composer",
+      reason,
+      last_fallback_at: last.last_fallback_at || null,
+      last_success_at: last.last_success_at || null,
+      ocean: { request_id: ctx.requestId },
     });
   }
 
@@ -1839,6 +1872,9 @@ class App {
     const mode = String(body.mode || "major").slice(0, 30);
     const scale = buildScale(key, mode);
     const seventh = body.seventh === true;
+    const majorFunctions = ["Tonic", "Predominant", "Mediant", "Subdominant", "Dominant", "Submediant", "Leading-tone"];
+    const minorFunctions = ["Tonic", "Predominant", "Mediant", "Subdominant", "Dominant", "Submediant", "Subtonic"];
+    const functions = scale.mode === "major" ? majorFunctions : minorFunctions;
     const chords = Array.from({ length: 7 }, (_, index) => {
       const chord = diatonicChord(scale, index, { seventh });
       return {
@@ -1848,7 +1884,7 @@ class App {
         notes: chord.notes,
         midi: chord.midi,
         intervals: chord.intervals,
-        function: ["Tonic", "Subdominant", "Tonic", "Subdominant", "Dominant", "Tonic", "Dominant"][index] || "",
+        function: functions[index] || "",
       };
     });
     sendJson(ctx.res, 200, {
@@ -1888,6 +1924,38 @@ class App {
     } catch (error) {
       throw new HttpError(400, error?.message || "That page could not be read.", { code: "web_fetch_failed" });
     }
+  }
+
+  async webLinksRoute(ctx) {
+    const body = ctx.body || {};
+    const query = String(body.query || body.q || "").trim();
+    const url = String(body.url || "").trim();
+    if (!query && !url) throw new HttpError(400, "query or url is required", { code: "missing_query", param: "query" });
+    this.checkQuota(ctx.record);
+    try {
+      const result = await webLinks({ query, url, limit: body.limit, deep: body.deep === true });
+      sendJson(ctx.res, 200, { ...result, ocean: { request_id: ctx.requestId } });
+    } catch (error) {
+      throw new HttpError(400, error?.message || "Could not pull up links.", { code: "web_links_failed" });
+    }
+  }
+
+  async knowledgeRoute(ctx) {
+    const query = String(ctx.url.searchParams.get("q") || ctx.url.searchParams.get("query") || "").trim();
+    const limit = Number(ctx.url.searchParams.get("limit")) || 4;
+    const cards = query ? searchKnowledge(query, limit) : [];
+    sendJson(ctx.res, 200, {
+      object: "ocean.knowledge",
+      version: KNOWLEDGE_VERSION,
+      query,
+      count: cards.length,
+      cards: cards.map((card) => ({ id: card.id, topic: card.topic, text: card.text, tags: card.tags, score: card.score })),
+      ocean: { request_id: ctx.requestId },
+    });
+  }
+
+  async knowledgeStatsRoute(ctx) {
+    sendJson(ctx.res, 200, { object: "ocean.knowledge.stats", ...knowledgeStats(), ocean: { request_id: ctx.requestId } });
   }
 
   async agentRoute(ctx) {
@@ -2683,11 +2751,23 @@ class App {
       web: {
         search: true,
         fetch: true,
+        links: true,
         search_endpoint: "POST /v1/web/search",
         fetch_endpoint: "POST /v1/web/fetch",
+        links_endpoint: "POST /v1/web/links",
         chat_grounding: 'Send "web": true on /v1/chat/completions',
         chat_music_mode: 'Send "music": true on /v1/chat/completions',
       },
+      knowledge: {
+        cards: knowledgeStats().cards,
+        version: KNOWLEDGE_VERSION,
+        endpoint: "GET /v1/knowledge?q=",
+        stats_endpoint: "GET /v1/knowledge/stats",
+        chat_grounding: "Relevant cards are added automatically; send \"knowledge\": false to skip.",
+      },
+      music_status_endpoint: "GET /v1/music/status",
+      api_versions: ["v1"],
+      next_version: "2.0",
       agent: {
         enabled: true,
         endpoint: "POST /v1/agent",
@@ -2765,7 +2845,7 @@ class App {
   }
 
   async openapi(ctx) {
-    sendJson(ctx.res, 200, openApiSpec({ baseUrl: publicBaseUrl(ctx.req) }));
+    sendJson(ctx.res, 200, openApiSpec({ baseUrl: canonicalBaseUrl(ctx.req) }));
   }
 
   async ensureCatalogs() {
@@ -3917,18 +3997,32 @@ function round6(n) {
   return Math.round(n * 1e6) / 1e6;
 }
 
-// Every public link Ocean hands out (signed media, session links, OpenAPI
-// servers, docs samples) points at the production domain. Local requests are
-// the one exception, so a development server keeps handing back localhost.
+// Every public address Ocean hands out. Two rules:
+// - requestBaseUrl() is the origin the caller actually reached, so signed media
+//   links, downloads and audio players work on Render, a tunnel or a custom
+//   domain alike (a root-only domain forward does not carry /public/media).
+// - canonicalBaseUrl() is the production domain, used for OpenAPI servers and
+//   any link meant to advertise the brand.
 const CANONICAL_BASE_URL = "https://oceangm.shop";
 
-function publicBaseUrl(req) {
-  const configured = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
-  if (configured) return configured;
+function requestHost(req) {
   const proto = String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim() || "http";
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
-  if (!host) return CANONICAL_BASE_URL;
-  if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(host)) return proto + "://" + host;
+  return host ? proto + "://" + host : "";
+}
+
+function publicBaseUrl(req) {
+  const origin = requestHost(req);
+  if (origin) return origin;
+  const configured = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+  return configured || CANONICAL_BASE_URL;
+}
+
+function canonicalBaseUrl(req) {
+  const origin = requestHost(req);
+  if (origin && /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(new URL(origin).host)) return origin;
+  const configured = String(process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (configured) return configured;
   return CANONICAL_BASE_URL;
 }
 

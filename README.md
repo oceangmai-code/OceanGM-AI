@@ -1,5 +1,12 @@
 # OCEAN AI
 
+**v1.10 — the music fix, knowledge and links release.**
+- **Music lab fixed.** Media and download links now use the host the request actually reached, so audio plays and downloads on Render, a tunnel or a custom domain (a root-only forward no longer breaks `/public/media`). `GET /v1/music/status` says which music engine is active and exactly why hosted Lyria is or isn't available. Studio's Music tab gained a **Hosted AI song (Gemini Lyria)** form that either generate a song or report the provider's own reason and render with Ocean's offline composer instead.
+- **146 verified facts built in.** `src/knowledge.mjs` holds reference cards across science, maths, computing, AI, history, geography, music, health, finance, law and language. Relevant cards are injected into chat automatically (`x-ocean-knowledge`), searchable via `GET /v1/knowledge?q=`, and removable with `"knowledge": false`.
+- **Links to websites.** `POST /v1/web/links` returns clickable search links for a query or every link on a page; chat auto-searches when you ask for links, a website or a URL; replies turn bare URLs into clickable links in the console and Studio.
+- **Faster replies.** Short factual questions take the `instant` lane (minimal Gemini thinking), auto-web defaults to a 4.5 s deadline instead of 7 s, and the route table and Studio upload code were condensed.
+- **Ready for 2.0.** `next_version: "2.0"` is advertised in `/v1/capabilities`; the roadmap and cut checklist are in [V2.md](/V2.md).
+
 **v1.9 — the Studio and ten-minute media release.** Ocean Studio is fully wired: history that plays chords, ten-minute compositions with variations and recent tracks, live-streamed web research, a streaming agent with Stop, workspace file preview/download/delete, and uploads in every tab. Files can be audio or video up to ten minutes and 150 MB anywhere in the product (console, Talk, Muse, Studio), with large media sent through the Gemini Files API and duration checked by ffprobe on upload. See [Ocean Studio](#ocean-studio), [Files and photos](#files-and-photos) and [Platforms and optimisation](#platforms-and-optimisation).
 
 **v1.7 — the Faster learning release.** Feedback now trains Ocean's reward policy immediately, negative tags become lessons automatically, and the training set exports as fine-tune JSONL. The learned router remembers which provider is fastest and healthiest, streaming replies can come straight from the response cache, and an unconfigured relay is no longer tried before Gemini. See [Rewards and teaching](#rewards-and-teaching), [Speed and routing](#speed-and-routing) and [Platforms and optimisation](#platforms-and-optimisation).
@@ -40,6 +47,12 @@ Every completed reply gets a deterministic **automatic reward** in `[-1, 1]` fro
 - `GET /v1/rewards/dataset` returns rewarded prompt/reply pairs as OpenAI-style fine-tuning JSONL (`?format=jsonl` for the raw file). The console's **Train → Export training data** button downloads it.
 
 The compiled policy — every lesson plus the five highest-reward prompt/answer examples — is appended to the system message on future chats (`withRewardPolicy`), so the next reply follows what earned reward. Data lives in `data/rewards.ndjson`, `data/teaching.json`, `data/routes.json` and `data/reward-policy.json`. In the console, open **Train** to see reward score, speed, lessons, recent scores and the dataset export.
+
+## Knowledge and web links
+
+- `GET /v1/knowledge?q=speed+of+light&limit=4` searches the built-in reference library (146 cards, `src/knowledge.mjs`). `GET /v1/knowledge/stats` returns the count per topic.
+- On chat, cards that overlap the question are inserted into the leading system message ahead of `## OCEAN UNBOUND`, and the response carries `x-ocean-knowledge: <count>`. Send `"knowledge": false` to turn it off.
+- `POST /v1/web/links` with `{"query": "official Python docs"}` returns search links; with `{"url": "https://example.org"}` it returns the links on that page; `deep: true` also reads the top two results. Chat auto-searches when a message asks for links, a website or a URL.
 
 ## Speed and routing
 
@@ -443,6 +456,8 @@ The persona is injected only when the caller sends no system message of its own.
 [Open Ocean Studio](/studio) for the three new workbenches. They share the console's key and design language, and every capability is also a plain API endpoint.
 
 ### Music
+
+`GET /v1/music/status` (added in 1.10) returns the active engine, whether Gemini Lyria is usable on this key, and the last fallback reason. `POST /v1/music/compose` is always available offline and returns WAV + MIDI up to 10 minutes; `POST /v1/audio/music` tries Lyria first and falls back to the offline composer when the tier does not include it (the 429 from Gemini explains it; the API echoes the reason in `x-ocean-fallback-reason`). Media URLs returned to a caller use the host that caller reached, so they work on Render and on a custom domain.
 
 Ocean has its own theory engine in `src/music.mjs`: correct key spelling, fourteen scales and modes, diatonic triads and sevenths with Roman numerals, fifteen genre progressions, melody and bass generation, a Standard MIDI File writer and a stereo renderer. It is deterministic, offline and free.
 

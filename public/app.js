@@ -2087,10 +2087,14 @@ function renderDocs() {
       ${endpointRow("POST", "/v1/chat/completions", "OpenAI-compatible chat, streaming, tools, vision, JSON schema. web: true or auto adds live web evidence.")}
       ${endpointRow("POST", "/v1/web/search", "Search the live web. Keyless DuckDuckGo, Bing, Google News and Wikipedia, or a keyed Brave, Tavily or Serper provider.")}
       ${endpointRow("POST", "/v1/web/fetch", "Read a public web page as plain text with its title and links.")}
+      ${endpointRow("POST", "/v1/web/links", "Pull up clickable links: search results for a query, or every link on a page.")}
+      ${endpointRow("GET", "/v1/knowledge?q=", "Search Ocean's built-in 146-card reference library.")}
+      ${endpointRow("GET", "/v1/music/status", "Which music engine is active, whether hosted Lyria is ready, and why not.")}
       ${endpointRow("POST", "/v1/generate", "One-shot prompt to text. A smaller native shape.")}
       ${endpointRow("POST", "/v1/images/generations", "Text to image, and image edits. Returns a file id and a signed URL.")}
       ${endpointRow("POST", "/v1/audio/speech", "Text to speech. Returns audio/wav bytes, or JSON with a URL when format is json.")}
-      ${endpointRow("POST", "/v1/audio/music", "Text to music with Lyria. Returns a file and a signed URL.")}
+      ${endpointRow("POST", "/v1/audio/music", "Text to music with Lyria, falling back to Ocean's offline composer with a stated reason.")}
+      ${endpointRow("POST", "/v1/music/compose", "Compose harmony, bass, melody and drums. Renders WAV and MIDI offline, up to ten minutes.")}
       ${endpointRow("POST", "/v1/videos/generations", "Start a video render. Returns 202 with a job id to poll.")}
       ${endpointRow("GET", "/v1/videos/:id", "Poll a video render: queued, running, completed or failed.")}
       ${endpointRow("POST", "/v1/files/generate", "Generate a real file: PDF, DOCX, XLSX, PPTX, CSV, MD, HTML, SVG, ICS or ZIP.")}
@@ -3009,6 +3013,15 @@ function markdown(text) {
   html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/)[^\s)]+)\)/g, '<img src="$2" alt="$1" loading="lazy" decoding="async">');
   html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  // Bare links in a reply become clickable too, without touching links already made.
+  const anchors = [];
+  html = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, (match) => { anchors.push(match); return "\u0001" + (anchors.length - 1) + "\u0001"; });
+  html = html.replace(/(https?:\/\/[^\s<>"']+)/g, (url) => {
+    const clean = url.replace(/[.,;:!?)]+$/, "");
+    const tail = url.slice(clean.length);
+    return '<a href="' + clean + '" target="_blank" rel="noreferrer">' + clean + "</a>" + tail;
+  });
+  html = html.replace(/\u0001(\d+)\u0001/g, (_, index) => anchors[Number(index)]);
   html = html.split(/\n{2,}/).map((paragraph) => "<p>" + paragraph.replace(/\n/g, "<br>") + "</p>").join("");
   html = html.replace(/\u0000(\d+)\u0000/g, (_, index) => blocks[Number(index)]);
   return html;

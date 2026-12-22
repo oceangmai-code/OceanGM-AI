@@ -86,6 +86,13 @@ export function classifyTask({ messages = [], body = {} } = {}) {
     if (!signals.includes("short")) signals.push("short");
   }
 
+  // Short factual questions get the fastest lane: no analytical, code or
+  // multi-step signal means the model can answer in one minimal-thinking pass.
+  const quick = text.length <= 80 && score <= 2 && !["analytical", "code", "code_topic", "multi_step", "constraints"].some((signal) => signals.includes(signal));
+  if (quick) {
+    score = 0;
+    if (!signals.includes("quick_fact")) signals.push("quick_fact");
+  }
   const tier = score >= 7 ? "max" : score >= 4 ? "deep" : score >= 1 ? "standard" : "instant";
   return { score, tier, signals, chars: text.length, preview: text.slice(0, 120) };
 }

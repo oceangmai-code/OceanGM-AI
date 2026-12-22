@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.9.0";
+export const VERSION = "1.10.0";
 
 export const ALIASES = {
   ocean: {
@@ -161,7 +161,7 @@ const DEFAULT_CONFIG = {
   safety: "OFF",
   intellect: { plannerModel: "superbot-fast", criticModel: "superbot", primaryModel: null, maxRounds: 1, deadlineMs: 90000 },
   media: { imageFallback: true, musicFallback: true, videoFallback: true, fallbackToken: null },
-  web: { auto: true, timeoutMs: 7000 },
+  web: { auto: true, timeoutMs: 4500 },
   route: "auto",
   concurrency: 8,
   requestTimeoutMs: 180000,

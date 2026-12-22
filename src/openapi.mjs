@@ -499,6 +499,15 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
           responses: { 200: { description: "A theory, arrangement or production answer." }, 400: { $ref: "#/components/responses/BadRequest" } },
         },
       },
+      "/v1/music/status": {
+        get: {
+          tags: ["Music"],
+          summary: "Which music engines are available and why",
+          description: "Reports whether hosted Gemini Lyria is usable on this deployment and, if not, the exact reason recorded on the last attempt. Ocean's offline composer is always available for full WAV and MIDI tracks up to ten minutes.",
+          operationId: "musicStatus",
+          responses: { 200: { description: "Active engine, hosted Lyria readiness and the fallback reason." } },
+        },
+      },
       "/v1/web/search": {
         post: {
           tags: ["Web"],
@@ -521,6 +530,39 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
             content: { "application/json": { schema: { type: "object", required: ["url"], properties: { url: { type: "string" }, max_chars: { type: "integer", minimum: 500, maximum: 40000, default: 14000 } } } } },
           },
           responses: { 200: { description: "The page title, plain text and links. Private addresses are refused." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/web/links": {
+        post: {
+          tags: ["Web"],
+          summary: "Pull up links from the web",
+          description: "Send a query to get clickable search-result links, or a url to get the links on that page. Set deep: true to also read the top two results and include their links.",
+          operationId: "webLinks",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", properties: { query: { type: "string", example: "official Python tutorial" }, url: { type: "string", example: "https://example.org" }, limit: { type: "integer", minimum: 1, maximum: 20, default: 8 }, deep: { type: "boolean", default: false } } } } },
+          },
+          responses: { 200: { description: "A list of links with titles and URLs." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/knowledge": {
+        get: {
+          tags: ["Chat"],
+          summary: "Search Ocean's built-in reference library",
+          operationId: "searchKnowledge",
+          parameters: [
+            { name: "q", in: "query", required: true, schema: { type: "string" }, description: "A question or keywords." },
+            { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 12, default: 4 } },
+          ],
+          responses: { 200: { description: "Matching reference cards with topic, text, tags and score." } },
+        },
+      },
+      "/v1/knowledge/stats": {
+        get: {
+          tags: ["Chat"],
+          summary: "Reference library size and topic breakdown",
+          operationId: "knowledgeStats",
+          responses: { 200: { description: "Card count per topic." } },
         },
       },
       "/v1/agent": {
