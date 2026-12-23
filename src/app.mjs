@@ -432,9 +432,27 @@ class App {
           providers: candidate.providers.filter((providerId) => this.providers[providerId]?.kind === "gemini"),
         }))
         .filter((candidate) => candidate.providers.length);
-      if (geminiOnly.length) return geminiOnly.slice(0, 8);
+      if (geminiOnly.length) return this.rankCandidates(geminiOnly);
     }
-    return candidates.slice(0, 8);
+    return this.rankCandidates(candidates);
+  }
+
+  // A model whose quota the router already saw hit its limit is moved behind
+  // the healthy ones, so the request does not spend a round trip on a 429 it
+  // can predict. If every candidate is resting, the one that clears first is
+  // tried, which keeps the request working the moment a quota resets.
+  rankCandidates(candidates) {
+    const now = Date.now();
+    const ready = [];
+    const resting = [];
+    for (const candidate of candidates) {
+      const waits = candidate.providers.map((id) => this.router.coolingDown(id, candidate.model, now));
+      const wait = waits.length ? Math.min(...waits) : 0;
+      if (wait === 0) ready.push(candidate);
+      else resting.push({ candidate, wait });
+    }
+    resting.sort((a, b) => a.wait - b.wait);
+    return [...ready, ...resting.map((item) => item.candidate)].slice(0, 8);
   }
 
   async chatCompletions(ctx) {
@@ -733,7 +751,7 @@ class App {
           lastError = error;
           attempts.push(attempt(candidate.model, providerId, error, started));
           this.markProvider(providerId, error);
-          this.router.record(providerId, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false });
+          this.router.record(providerId, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false, error });
           if (!isRetryable(error)) throw error;
         } finally {
           this.semaphore.release();
@@ -1069,7 +1087,7 @@ class App {
           }
           break;
         } catch (error) {
-          this.router.record(provider, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false });
+          this.router.record(provider, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false, error });
           if (connected) {
             sseWrite(ctx.res, {
               error: {
@@ -2876,6 +2894,9 @@ class App {
   }
 
   markProvider(id, error) {
+    // "Not in this key's tier" is about one model, not the provider: Gemini is
+    // still healthy for every model the key does include.
+    if (error?.code === "model_unavailable") return;
     const current = this.health.get(id) || {};
     this.health.set(id, {
       ...current,
@@ -3861,6 +3882,7 @@ function withAttempts(error, attempts) {
     code: error?.code || "all_attempts_failed",
   });
   wrapped.attempts = attempts;
+  if (error?.retryAfterS) wrapped.retryAfterS = error.retryAfterS;
   return wrapped;
 }
 

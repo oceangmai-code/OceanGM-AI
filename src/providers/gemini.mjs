@@ -8,6 +8,22 @@ import { UpstreamError, friendlyStatus, isRetryableStatus } from "./errors.mjs";
 const INLINE_MEDIA_LIMIT_BYTES = 10 * 1024 * 1024;
 const FILE_CACHE_MS = 47 * 3600 * 1000;
 
+// "42s", "9h24m4.855s", "1500ms" and bare seconds all become whole seconds.
+export function parseDuration(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Math.max(1, Math.ceil(Number(text)));
+  let seconds = 0;
+  let matched = false;
+  for (const [, amount, unit] of text.matchAll(/(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)/gi)) {
+    matched = true;
+    const n = Number(amount);
+    const u = unit.toLowerCase();
+    seconds += u === "ms" ? n / 1000 : u === "s" ? n : u === "m" ? n * 60 : u === "h" ? n * 3600 : n * 86400;
+  }
+  return matched ? Math.max(1, Math.ceil(seconds)) : null;
+}
+
 export class GeminiProvider {
   constructor({ id = "gemini", baseUrl, apiKey, safety = "OFF", timeoutMs = 180000 }) {
     this.id = id;
@@ -159,21 +175,49 @@ export class GeminiProvider {
   errorFrom(status, text) {
     let message = text || "Gemini request failed";
     let reason = null;
+    let retryAfterS = null;
+    let quotaText = "";
     try {
       const parsed = JSON.parse(text);
-      message = parsed?.error?.message || message;
-      reason = parsed?.error?.status || null;
+      const err = parsed?.error || {};
+      message = err.message || message;
+      reason = err.status || null;
+      for (const detail of Array.isArray(err.details) ? err.details : []) {
+        if (/RetryInfo/i.test(String(detail?.["@type"] || "")) && detail.retryDelay) {
+          retryAfterS = parseDuration(detail.retryDelay);
+        }
+        if (detail?.description) quotaText += " " + detail.description;
+        for (const violation of Array.isArray(detail?.violations) ? detail.violations : []) {
+          if (violation?.description) quotaText += " " + violation.description;
+        }
+      }
     } catch {}
+    if (retryAfterS == null) {
+      const hinted = message.match(/Please retry in ([0-9hmsd.]+)/i);
+      if (hinted) retryAfterS = parseDuration(hinted[1]);
+    }
     const modelMissing = /model.*(not found|does not exist|not supported)|not found for API version/i.test(message);
-    return new UpstreamError("Gemini: " + message, {
-      status: friendlyStatus(status),
-      code: modelMissing ? "model_not_found" : (reason || "upstream_error"),
-      type: "upstream_error",
-      retryable: isRetryableStatus(status) || modelMissing || status === 401 || status === 403,
-      provider: this.id,
-      upstreamStatus: status,
-      detail: message.slice(0, 1000),
-    });
+    // A free-tier key that has no allowance for a model reports 429 with
+    // "limit: 0". That is not a spent quota; the model is not in the tier at
+    // all, so say so instead of "you exceeded your quota".
+    const notInTier = status === 429 && /limit:\s*0\b/i.test(quotaText + " " + message);
+    const modelId = message.match(/\bmodel:\s*([a-z0-9._-]+)/i)?.[1] || "That Gemini model";
+    const error = new UpstreamError(
+      notInTier
+        ? "Gemini " + modelId + " is not included in this API key's tier (quota limit 0). Enable billing in Google AI Studio, or use a free-tier model such as ocean-hydrogen."
+        : "Gemini: " + message,
+      {
+        status: friendlyStatus(status),
+        code: modelMissing ? "model_not_found" : notInTier ? "model_unavailable" : (reason || "upstream_error"),
+        type: status === 429 ? "rate_limit_error" : "upstream_error",
+        retryable: isRetryableStatus(status) || modelMissing || status === 401 || status === 403,
+        provider: this.id,
+        upstreamStatus: status,
+        detail: message.slice(0, 1000),
+      }
+    );
+    if (retryAfterS != null) error.retryAfterS = retryAfterS;
+    return error;
   }
 
   async listModels() {

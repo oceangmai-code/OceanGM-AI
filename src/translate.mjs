@@ -201,7 +201,11 @@ function buildThinkingConfig(body, model) {
   if (!level) return null;
 
   if (/gemini-(3|4)/i.test(model)) {
-    return { thinkingLevel: level, includeThoughts };
+    // Gemini 3 and 4 reject MINIMAL ("Thinking level MINIMAL is not supported
+    // for this model"); LOW is the floor they accept, so a none/instant
+    // request lands there instead of bouncing with a 400.
+    const supported = level === "MINIMAL" ? "LOW" : level;
+    return { thinkingLevel: supported, includeThoughts };
   }
   if (/gemini-2\.5/i.test(model)) {
     const budgetMap = { MINIMAL: 0, LOW: 1024, MEDIUM: 8192, HIGH: 24576, XHIGH: 32768 };

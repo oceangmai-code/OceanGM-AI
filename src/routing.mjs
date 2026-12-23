@@ -13,6 +13,23 @@ import { log } from "./util.mjs";
 
 const ALPHA = 0.35;
 const MAX_ROUTES = 200;
+// A spent per-minute quota clears quickly; a model that is simply not in the
+// key's tier ("limit: 0") stays out until the daily reset. Either way the
+// router stops paying a round trip for a route that is known to be down.
+const COOLDOWN_DEFAULT_MS = 60 * 1000;
+const COOLDOWN_TIER_MS = 6 * 3600 * 1000;
+const COOLDOWN_MAX_MS = 24 * 3600 * 1000;
+
+export function cooldownMsFor(error) {
+  if (!error) return 0;
+  const status = Number(error.status || error.upstreamStatus || 0);
+  const code = String(error.code || "");
+  const quota = status === 429 || code === "model_unavailable" || code === "provider_quota_exceeded";
+  if (!quota) return 0;
+  const hinted = Number(error.retryAfterS) > 0 ? Number(error.retryAfterS) * 1000 : 0;
+  const floor = code === "model_unavailable" ? COOLDOWN_TIER_MS : COOLDOWN_DEFAULT_MS;
+  return Math.min(COOLDOWN_MAX_MS, Math.max(COOLDOWN_DEFAULT_MS, hinted, floor));
+}
 
 function round(value, places = 1) {
   const factor = 10 ** places;
@@ -45,6 +62,8 @@ export class RouteLearner {
           success_rate: Math.max(0, Math.min(1, Number(row.success_rate) || 0)),
           calls: Math.max(0, Number(row.calls) || 0),
           failures: Math.max(0, Number(row.failures) || 0),
+          cooldown_until: Math.max(0, Number(row.cooldown_until) || 0),
+          cooldown_reason: row.cooldown_reason || null,
           updated_at: row.updated_at || null,
         });
       }
@@ -76,13 +95,14 @@ export class RouteLearner {
     return this._score(this.routes.get(RouteLearner.key(provider, model)));
   }
 
-  record(provider, model, { latencyMs = 0, ok = true } = {}) {
+  record(provider, model, { latencyMs = 0, ok = true, error = null } = {}) {
     if (!provider || !model) return null;
     const key = RouteLearner.key(provider, model);
     const latency = Math.max(0, Number(latencyMs) || 0);
     const fresh = !this.routes.has(key);
     const entry = this.routes.get(key) || {
       provider, model, latency_ms: latency, success_rate: ok ? 1 : 0, calls: 0, failures: 0,
+      cooldown_until: 0, cooldown_reason: null,
     };
     const observed = ok ? 1 : 0;
     if (!fresh) {
@@ -93,6 +113,14 @@ export class RouteLearner {
     if (!ok) {
       entry.failures += 1;
       entry.latency_ms = latency;
+      const cooldown = cooldownMsFor(error);
+      if (cooldown > 0) {
+        entry.cooldown_until = Math.max(Number(entry.cooldown_until) || 0, Date.now() + cooldown);
+        entry.cooldown_reason = error.code || "rate_limited";
+      }
+    } else {
+      entry.cooldown_until = 0;
+      entry.cooldown_reason = null;
     }
     entry.updated_at = new Date().toISOString();
     this.routes.set(key, entry);
@@ -104,13 +132,29 @@ export class RouteLearner {
     return entry;
   }
 
+  coolingDown(provider, model, now = Date.now()) {
+    const entry = this.routes.get(RouteLearner.key(provider, model));
+    if (!entry || !entry.cooldown_until) return 0;
+    const left = Number(entry.cooldown_until) - now;
+    return left > 0 ? left : 0;
+  }
+
   /**
    * Sort provider ids for one model. With no evidence the original order is
-   * preserved exactly. A known-good provider leads; a known-bad one falls
+   * preserved exactly. A provider that is resting after a quota error goes
+   * last; otherwise a known-good provider leads and a known-bad one falls
    * behind providers we have not tried yet.
    */
   order(providerIds, model) {
+    const now = Date.now();
     return providerIds.slice().sort((a, b) => {
+      const ca = this.coolingDown(a, model, now);
+      const cb = this.coolingDown(b, model, now);
+      if (ca > 0 || cb > 0) {
+        if (ca === 0) return -1;
+        if (cb === 0) return 1;
+        return ca - cb;
+      }
       const sa = this.score(a, model);
       const sb = this.score(b, model);
       if (sa == null && sb == null) return 0;

@@ -18,8 +18,9 @@ import { clearWebCache, extractUrls, htmlToText, needsWebLookup, parseBingRss, p
 import { KNOWLEDGE, searchKnowledge } from "../src/knowledge.mjs";
 import { isAbortError, timeoutSignal } from "../src/util.mjs";
 import { datasetJsonl, normalizeRating, scoreReply } from "../src/rewards.mjs";
-import { RouteLearner } from "../src/routing.mjs";
+import { cooldownMsFor, RouteLearner } from "../src/routing.mjs";
 import { OpenAIProvider } from "../src/providers/openai.mjs";
+import { GeminiProvider, parseDuration } from "../src/providers/gemini.mjs";
 import { applyIntellect, cleanReply } from "../src/intellect.mjs";
 import { withPersona } from "../src/persona.mjs";
 
@@ -205,7 +206,7 @@ before(async () => {
     return json(res, 404, { error: { message: "no mock route " + url.pathname } });
   });
 
-  geminiState = { calls: [], uploads: [] };
+  geminiState = { calls: [], uploads: [], unavailable: new Set() };
   mockGemini = await startMock(async (req, res) => {
     const url = new URL(req.url, "http://mock");
     const chunks = [];
@@ -294,6 +295,19 @@ before(async () => {
       if (modelName.startsWith("mock-")) {
         return json(res, 404, { error: { message: "unknown gemini model " + modelName } });
       }
+      if (geminiState.unavailable.has(modelName)) {
+        return json(res, 429, {
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: "You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: " + modelName + ", description: Generate content requests per day limit exceeded on Free Tier. Please retry in 9h24m5s.",
+            details: [
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "9h24m5s" },
+              { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ description: "Generate content requests per day limit exceeded on Free Tier. limit: 0, model: " + modelName }] },
+            ],
+          },
+        });
+      }
       if (modelName.includes("image")) {
         return json(res, 200, {
           candidates: [{ content: { role: "model", parts: [{ inlineData: { mimeType: "image/png", data: TEST_PNG.toString("base64") } }] }, finishReason: "STOP" }],
@@ -315,6 +329,17 @@ before(async () => {
       });
     }
     if (req.method === "POST" && url.pathname.endsWith(":streamGenerateContent")) {
+      const streamModel = url.pathname.match(/models\/([^:]+):/)?.[1] || "";
+      if (geminiState.unavailable.has(streamModel)) {
+        return json(res, 429, {
+          error: {
+            code: 429,
+            status: "RESOURCE_EXHAUSTED",
+            message: "Quota exceeded. limit: 0, model: " + streamModel + ". Please retry in 2h.",
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "2h" }],
+          },
+        });
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       sse(res, { candidates: [{ content: { parts: [{ text: "gemini " }] }, finishReason: null }], usageMetadata: { promptTokenCount: 6 } });
       sse(res, { candidates: [{ content: { parts: [{ text: "stream" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 6, candidatesTokenCount: 2, totalTokenCount: 8 } });
@@ -689,7 +714,7 @@ describe("OCEAN AI", () => {
     assert.equal(greeting.response.status, 200);
     assert.equal(greeting.response.headers.get("x-ocean-intellect"), "instant");
     const greetingSent = geminiState.calls[before].body;
-    assert.equal(greetingSent.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+    assert.equal(greetingSent.generationConfig.thinkingConfig.thinkingLevel, "LOW", "MINIMAL is not accepted by Gemini 3/4; LOW is the floor");
 
     const standard = await call("/v1/chat/completions", {
       method: "POST",
@@ -2670,6 +2695,134 @@ describe("OCEAN AI", () => {
       }
     });
 
+    test("router rests a model after a quota error, persists it and clears it on success", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-cooldown-"));
+      try {
+        const learner = await new RouteLearner(dir).init();
+        learner.record("gemini", "gemini-4-carbon", { latencyMs: 60, ok: false, error: { status: 429, code: "model_unavailable", retryAfterS: 33845 } });
+        const left = learner.coolingDown("gemini", "gemini-4-carbon");
+        assert.ok(left > 33000 * 1000, "the 9h24m retry hint becomes the cooldown");
+        assert.equal(learner.coolingDown("gemini", "gemini-4-hydrogen"), 0, "other models are untouched");
+        const reloaded = await new RouteLearner(dir).init();
+        assert.ok(reloaded.coolingDown("gemini", "gemini-4-carbon") > 0, "cooldown survives a restart");
+        reloaded.record("gemini", "gemini-4-carbon", { latencyMs: 60, ok: true });
+        assert.equal(reloaded.coolingDown("gemini", "gemini-4-carbon"), 0);
+        assert.equal(cooldownMsFor({ status: 429 }), 60 * 1000);
+        assert.equal(cooldownMsFor({ status: 429, code: "model_unavailable" }), 6 * 3600 * 1000);
+        assert.equal(cooldownMsFor({ status: 429, retryAfterS: 48 * 3600 }), 24 * 3600 * 1000);
+        assert.equal(cooldownMsFor({ status: 500 }), 0);
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("Gemini free-tier limit 0 is reported as not in tier with the retry time", () => {
+      const provider = new GeminiProvider({ id: "gemini", baseUrl: "https://example.invalid/v1beta", apiKey: "k" });
+      const err = provider.errorFrom(429, JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: "You exceeded your current quota. * Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini-4-carbon, description: Generate content requests per day limit exceeded on Free Tier. Please retry in 9h24m4.855633785s.",
+          details: [
+            { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "9h24m4.855s" },
+            { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ description: "Generate content requests per day limit exceeded on Free Tier. limit: 0, model: gemini-4-carbon" }] },
+          ],
+        },
+      }));
+      assert.equal(err.status, 429);
+      assert.equal(err.code, "model_unavailable");
+      assert.equal(err.retryable, true);
+      assert.equal(err.retryAfterS, 33845);
+      assert.match(err.message, /not included/);
+      assert.match(err.message, /gemini-4-carbon/);
+      const spent = provider.errorFrom(429, JSON.stringify({ error: { code: 429, message: "Please retry in 42s." } }));
+      assert.notEqual(spent.code, "model_unavailable");
+      assert.equal(spent.retryAfterS, 42);
+      assert.equal(parseDuration("1m30s"), 90);
+      assert.equal(parseDuration("1500ms"), 2);
+    });
+
+    test("ocean alias skips a model that is not in the key's tier and answers from the next one", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-tier-fallback-"));
+      const previousDataDir = process.env.DATA_DIR;
+      const previousUnavailable = geminiState.unavailable;
+      let localApp;
+      let localServer;
+      try {
+        process.env.DATA_DIR = dir;
+        geminiState.unavailable = new Set(["gemini-4-carbon", "gemini-4-neon"]);
+        const config = loadConfig();
+        config._dir = dir;
+        config._file = path.join(dir, "config.json");
+        config.providers.relay.baseUrl = "http://127.0.0.1:9";
+        config.providers.relay.apiKeyEnc = null;
+        config.providers.relay.enabled = true;
+        config.providers.gemini.baseUrl = mockGemini.url + "/v1beta";
+        config.providers.gemini.apiKeyEnc = null;
+        config.providers.gemini.enabled = true;
+        for (const id of Object.keys(config.providers)) {
+          if (id !== "relay" && id !== "gemini") config.providers[id].enabled = false;
+        }
+        config._secrets = { gemini: "mock-gemini-key" };
+        config.cache = { enabled: false, ttlSeconds: 0, maxEntries: 1 };
+        config.fallbacks = [];
+        config.defaultModel = "ocean";
+        localApp = await createApp(config);
+        localServer = http.createServer((req, res) => localApp.handle(req, res));
+        await new Promise((resolve) => localServer.listen(0, "127.0.0.1", resolve));
+        const key = fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim();
+        const base = "http://127.0.0.1:" + localServer.address().port;
+        const generatedFor = (model) => geminiState.calls.filter((c) => c.path.includes("models/" + model + ":")).length;
+        const baseCalls = { carbon: generatedFor("gemini-4-carbon"), neon: generatedFor("gemini-4-neon"), hydrogen: generatedFor("gemini-4-hydrogen") };
+        const sinceBase = (model, key) => generatedFor(model) - baseCalls[key];
+
+        // First call: carbon and neon answer 429 (limit 0), so it lands on hydrogen.
+        const first = await fetch(base + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "tier probe one" }] }),
+        });
+        assert.equal(first.status, 200);
+        const payload = await first.json();
+        assert.equal(payload.ocean.upstream, "gemini-4-hydrogen");
+        assert.equal(sinceBase("gemini-4-carbon", "carbon"), 1);
+        assert.equal(sinceBase("gemini-4-neon", "neon"), 1);
+        assert.equal(sinceBase("gemini-4-hydrogen", "hydrogen"), 1);
+        assert.ok(localApp.router.coolingDown("gemini", "gemini-4-carbon") > 30000 * 1000);
+
+        // Second call goes straight to hydrogen: the resting models cost nothing.
+        const second = await fetch(base + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "tier probe two" }] }),
+        });
+        assert.equal(second.status, 200);
+        assert.equal((await second.json()).ocean.upstream, "gemini-4-hydrogen");
+        assert.equal(sinceBase("gemini-4-carbon", "carbon"), 1);
+        assert.equal(sinceBase("gemini-4-neon", "neon"), 1);
+        assert.equal(sinceBase("gemini-4-hydrogen", "hydrogen"), 2);
+
+        // Streaming uses the same ranked plan.
+        const streamed = await fetch(base + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+          body: JSON.stringify({ model: "ocean", stream: true, messages: [{ role: "user", content: "tier probe stream" }] }),
+        });
+        assert.equal(streamed.status, 200);
+        const text = await streamed.text();
+        assert.match(text, /gemini /);
+        assert.equal(sinceBase("gemini-4-carbon", "carbon"), 1);
+        assert.equal(sinceBase("gemini-4-hydrogen", "hydrogen"), 3);
+      } finally {
+        geminiState.unavailable = previousUnavailable;
+        if (localServer) await new Promise((resolve) => localServer.close(resolve));
+        if (localApp) await localApp.close();
+        if (previousDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = previousDataDir;
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
     test("an unconfigured relay is skipped and the ocean alias goes straight to Gemini", async () => {
       const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-fast-route-"));
       const previousDataDir = process.env.DATA_DIR;
@@ -2930,7 +3083,7 @@ describe("OCEAN AI", () => {
       });
       assert.equal(simple.response.status, 200);
       assert.equal(simple.response.headers.get("x-ocean-intellect"), "instant");
-      assert.equal(geminiState.calls.at(-1).body.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+      assert.equal(geminiState.calls.at(-1).body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
     });
 
     test("capabilities advertise knowledge, links and the 2.0 path", async () => {
