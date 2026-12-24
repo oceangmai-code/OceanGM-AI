@@ -103,7 +103,9 @@ export function classifyTask({ messages = [], body = {} } = {}) {
  * the alias's maxAuto caps how far an automatic choice may climb.
  */
 export function resolveIntellect({ body = {}, alias = null, messages = [] } = {}) {
-  const explicit = normalizeMode(body.intellect ?? body.intelligence ?? body.mode);
+  const requestedMode = normalizeMode(body.intellect ?? body.intelligence ?? body.mode);
+  // "auto" means let the classifier choose; it is not a mode of its own.
+  const explicit = requestedMode === "auto" ? null : requestedMode;
   const aliasMode = normalizeMode(alias && alias.intellect);
   const classified = classifyTask({ messages, body });
   const auto = !explicit && (!aliasMode || aliasMode === "auto");

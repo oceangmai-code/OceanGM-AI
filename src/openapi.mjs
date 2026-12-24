@@ -2,13 +2,13 @@ import { VERSION } from "./config.mjs";
 
 export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
   const modelRef = { $ref: "#/components/schemas/Model" };
-  return {
+  const spec = {
     openapi: "3.1.0",
     info: {
       title: "OCEAN AI",
       version: VERSION,
       description:
-        "Your own Gemini 4-class model endpoint: OpenAI-compatible chat completions with streaming, tool calls, vision, structured output, media generation and native Gemini reasoning controls. Built and owned by a.p (Ash).",
+        "Your own Gemini 4-class model endpoint: OpenAI-compatible chat completions with streaming, tool calls, vision, structured output, media generation and native Gemini reasoning controls. Every /v1 route also answers under /v2, and /v1 stays supported as a compatibility alias. Built and owned by a.p (Ash).",
       contact: { name: "a.p (Ash)", url: "https://oceangm.shop", email: "OceanGMAI@oceangm.shop" },
     },
     servers: [{ url: baseUrl }],
@@ -1112,6 +1112,15 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
               oneOf: [{ type: "boolean" }, { type: "string", enum: ["auto", "off"] }, { type: "object", properties: { query: { type: "string" } } }],
               description: "Live web access. true searches before answering; false skips; auto (the default) searches only when the question needs current facts or contains a URL. Results arrive as evidence in the system prompt and are reported in the x-ocean-web header.",
             },
+            image: {
+              oneOf: [{ type: "boolean" }, { type: "object", properties: { prompt: { type: "string" }, aspect: { type: "string" }, size: { type: "string" }, n: { type: "integer" } } }],
+              description: 'Generate an image alongside the chat reply. Automatic when the last user message asks for a picture, drawing, logo or photo (for example "Draw a sunset over Dublin"); image:false skips it. Streaming replies deliver delta.images; non-streaming replies include choices[0].message.images plus markdown image links.',
+            },
+            include_thoughts: {
+              type: "boolean",
+              default: true,
+              description: "Ask Gemini to return its thinking (reasoning_content) alongside the answer. The console, Talk, Muse and Studio show it in a collapsible Thought process panel.",
+            },
           },
         },
         Usage: {
@@ -1201,4 +1210,9 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
       },
     },
   };
+  // Expose the same operations under /v2 so clients can migrate before 2.0.
+  for (const [pathname, item] of Object.entries(spec.paths)) {
+    if (pathname.startsWith("/v1/")) spec.paths["/v2" + pathname.slice(3)] = item;
+  }
+  return spec;
 }

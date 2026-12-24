@@ -44,13 +44,14 @@ import { FileStore, MAX_FILE_BYTES, MAX_MEDIA_SECONDS, parseDataUri, parseMultip
 import { DOCUMENT_FORMATS, buildDocument, normalizeFormat, safeFilename } from "./documents.mjs";
 import { renderComposition, renderMusic } from "./synth.mjs";
 import { buildMuseSystem, normalizeMusePlan, publicMusePlan, sanitizeDevice } from "./muse.mjs";
-import { withKnowledge, withPersona, withRewardPolicy } from "./persona.mjs";
+import { withKnowledge, withPersona, withRewardPolicy, withSystemNotice } from "./persona.mjs";
 import { RewardStore, datasetJsonl } from "./rewards.mjs";
 import { RouteLearner } from "./routing.mjs";
 import { PLANS, WaitlistStore, createCheckoutSession, normalizePlan, planLimits, publicPlans } from "./plans.mjs";
 import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChord } from "./music.mjs";
 import { WEB_SYSTEM, autoWebLookup, fetchWebPage, needsWebLookup, webEvidence, webLinks, webResearch, webSearch } from "./web.mjs";
 import { KNOWLEDGE_VERSION, knowledgeBlock, knowledgeStats, searchKnowledge } from "./knowledge.mjs";
+import { detectImageRequest, imageMarkdown } from "./chat-images.mjs";
 import { agentFilePath, deleteWorkspaceFile, runAgent, workspaceFiles } from "./agent.mjs";
 import { deliberate } from "./deliberate.mjs";
 import {
@@ -167,7 +168,7 @@ class App {
     const patch = (path, handler, extra) => route("PATCH", path, handler, { body: true, ...extra });
     const del = (path, handler) => route("DELETE", path, handler);
     const admin = { admin: true };
-    return [
+    const routes = [
       get("/healthz", this.healthz), get("/readyz", this.readyz), get("/public/status", this.publicStatus), get("/openapi.json", this.openapi),
       get("/v1/models", this.listModels), get("/v1/models/:id", this.getModel), get("/v1/capabilities", this.capabilities),
       post("/v1/chat/completions", this.chatCompletions), post("/v1/embeddings", this.embeddings), post("/v1/generate", this.generate),
@@ -200,6 +201,12 @@ class App {
       if (item.admin) item.auth = true;
       return item;
     });
+    // v2 is additive: every v1 route also answers under /v2 so clients can
+    // adopt the next API version before the 2.0 cutover.
+    const v2 = routes
+      .filter((item) => item.path.startsWith("/v1/"))
+      .map((item) => ({ ...item, path: "/v2" + item.path.slice(3) }));
+    return [...routes, ...v2];
   }
 
   async handle(req, res) {
@@ -211,7 +218,7 @@ class App {
     res.setHeader("access-control-allow-headers", "authorization,content-type,x-api-key,x-ocean-cache");
     res.setHeader(
       "access-control-expose-headers",
-      "x-request-id,x-ratelimit-limit-requests,x-ratelimit-remaining-requests,x-ratelimit-reset-requests,x-ocean-model,x-ocean-upstream,x-ocean-latency-ms,x-ocean-cache"
+      "x-request-id,x-ratelimit-limit-requests,x-ratelimit-remaining-requests,x-ratelimit-reset-requests,x-ocean-model,x-ocean-upstream,x-ocean-latency-ms,x-ocean-cache,x-ocean-intellect,x-ocean-image,x-ocean-web"
     );
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("x-frame-options", "SAMEORIGIN");
@@ -531,6 +538,15 @@ class App {
         code: "no_provider",
       });
     }
+    // A picture request runs alongside the answer, so chat stays fast and
+    // still returns the generated image on every chat surface.
+    this.startChatImage(ctx, body);
+    if (ctx.chatImage) {
+      body.messages = withSystemNotice(
+        body.messages,
+        "AUTO IMAGE: The Ocean server is generating the image the user asked for and will attach it to this reply. Never say you cannot generate, draw, render or create images, and never suggest another tool or give a prompt to paste elsewhere. Reply in one or two short sentences describing the image you are showing. The user's prompt for the image is: \"" + ctx.chatImage.request.prompt + "\"."
+      );
+    }
 
     const intellect = resolveIntellect({ body, alias: resolved.alias, messages: body.messages });
     if (intellect.mode !== "instant") {
@@ -567,6 +583,7 @@ class App {
             body,
             text: extractText(result.response),
           });
+          await this.attachChatImage(ctx, result.response);
           sendJson(ctx.res, 200, result.response, {
             "x-ocean-model": requested,
             "x-ocean-upstream": result.upstream,
@@ -604,6 +621,7 @@ class App {
             ...(fallback.response.ocean || {}),
             intellect: { mode: "standard", requested: intellect.mode, fallback: true },
           };
+          await this.attachChatImage(ctx, fallback.response);
           sendJson(ctx.res, 200, fallback.response, {
             "x-ocean-model": requested,
             "x-ocean-upstream": fallback.upstream,
@@ -624,6 +642,7 @@ class App {
         body, requested, text: extractText(result.response),
         latencyMs: result.latencyMs, mode: intellect.mode, provider: result.provider, upstream: result.upstream,
       });
+      await this.attachChatImage(ctx, result.response);
       sendJson(ctx.res, 200, result.response, {
         "x-ocean-model": requested,
         "x-ocean-upstream": result.upstream,
@@ -635,7 +654,7 @@ class App {
   }
 
   isCacheable(ctx, body, allowCache = true) {
-    if (!allowCache) return false;
+    if (!allowCache || ctx.chatImage) return false;
     const bypass = String(ctx.req.headers["x-ocean-cache"] || "").toLowerCase() === "bypass" || body.cache === false;
     if (bypass) return false;
     const ceiling = Number(this.config.cache?.maxTemperature ?? 0.3);
@@ -868,7 +887,17 @@ class App {
       created,
       model: requested,
       choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-      ocean: { intellect: baseOcean },
+      ocean: {
+        intellect: baseOcean,
+        ...(ctx.chatImage ? {
+          image: {
+            status: "generating",
+            prompt: ctx.chatImage.request.prompt,
+            aspect: ctx.chatImage.request.aspect,
+            eight_k: Boolean(ctx.chatImage.request.eightK),
+          },
+        } : {}),
+      },
     });
     const result = await this.deliberateChat(ctx, {
       body,
@@ -897,6 +926,7 @@ class App {
         choices: [{ index: 0, delta: { content: content.slice(index, index + size) }, finish_reason: null }],
       });
     }
+    await this.emitChatImage(ctx, { id, created, model: requested });
     sseWrite(ctx.res, {
       id,
       object: "chat.completion.chunk",
@@ -1050,16 +1080,26 @@ class App {
             created,
             model: requested,
             choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-            ...(intellect ? {
+            ...((intellect || ctx.chatImage) ? {
               ocean: {
-                intellect: {
-                  mode: intellect.mode,
-                  auto: intellect.auto,
-                  score: intellect.score,
-                  signals: intellect.signals,
-                  requested: intellect.explicit || null,
-                  fallback: Boolean(intellect.fallback),
-                },
+                ...(intellect ? {
+                  intellect: {
+                    mode: intellect.mode,
+                    auto: intellect.auto,
+                    score: intellect.score,
+                    signals: intellect.signals,
+                    requested: intellect.explicit || null,
+                    fallback: Boolean(intellect.fallback),
+                  },
+                } : {}),
+                ...(ctx.chatImage ? {
+                  image: {
+                    status: "generating",
+                    prompt: ctx.chatImage.request.prompt,
+                    aspect: ctx.chatImage.request.aspect,
+                    eight_k: Boolean(ctx.chatImage.request.eightK),
+                  },
+                } : {}),
               },
             } : {}),
           });
@@ -1167,6 +1207,7 @@ class App {
         ocean: { upstream, provider: providerId, latency_ms: totalMs, cached: false },
       });
     }
+    await this.emitChatImage(ctx, { id, created, model: requested });
     if (body.stream_options?.include_usage) {
       sseWrite(ctx.res, {
         id,
@@ -1442,13 +1483,107 @@ class App {
     }
   }
 
+  async generateImageAsset({
+    prompt, record, signal, aspect = "1:1", outputSize = null, images = [], base,
+    requestedModel = "ocean-image", allowFallback = true, returnB64 = false, index = 0,
+  }) {
+    const { alias, model, fallback } = this.resolveMediaRequest(requestedModel, "image");
+    let provider = this.mediaProvider("image");
+    if (provider && /^gpt-image/.test(model) && usable(this.providers.openai)) {
+      provider = { id: "openai", provider: this.providers.openai };
+    }
+    if (!provider) {
+      throw new HttpError(503, "Image generation needs a Gemini or OpenAI key. Add one in Settings.", {
+        type: "service_unavailable",
+        code: "media_not_configured",
+      });
+    }
+    const useOpenAI = provider.id === "openai";
+    let result;
+    let usedModel = model;
+    let usedFallback = false;
+    let usedProvider = provider.id;
+    let fallbackReason = null;
+    try {
+      result = useOpenAI
+        ? await openaiImage({ provider: provider.provider, model: useOpenAI && !alias ? model : "gpt-image-1", prompt, size: sizeForAspect(aspect), images, signal })
+        : await generateImage({ provider: provider.provider, model, prompt, images, aspectRatio: aspect, signal });
+    } catch (error) {
+      const retryable = !error?.status || [400, 404, 408, 409, 425, 429, 500, 502, 503, 504].includes(error.status) ||
+        ["provider_quota_exceeded", "model_not_found", "upstream_unreachable", "upstream_timeout", "empty_generation"].includes(error?.code);
+      if (fallback && error?.code === "model_not_found") {
+        usedModel = fallback;
+        result = await generateImage({ provider: provider.provider, model: fallback, prompt, images, aspectRatio: aspect, signal });
+      } else if (allowFallback && retryable) {
+        const [width, height] = sizeForAspectRatio(aspect);
+        try {
+          result = await pollinationsImage({
+            prompt,
+            width,
+            height,
+            signal,
+            baseUrl: this.config.media?.fallbackBaseUrl,
+            token: this.config.media?.fallbackToken,
+          });
+          usedFallback = true;
+          usedProvider = "pollinations";
+          usedModel = "pollinations";
+          fallbackReason = error.message || "Gemini was unavailable.";
+        } catch (fallbackError) {
+          error.message = error.message + " The free image fallback also failed: " + fallbackError.message;
+          if (fallbackError.retryAfterS) error.retryAfterS = fallbackError.retryAfterS;
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
+    let buffer = result.data;
+    let mime = result.mime || "image/png";
+    if (!buffer && result.uri) {
+      const response = await fetch(result.uri);
+      if (!response.ok) throw new HttpError(502, "The provider returned an image link that would not download.", { code: "media_download_failed" });
+      buffer = Buffer.from(await response.arrayBuffer());
+      mime = response.headers.get("content-type") || mime;
+    }
+    if (!buffer?.length) throw new HttpError(502, "The provider returned an empty image.", { code: "empty_generation" });
+    let exported = null;
+    if (outputSize) {
+      exported = await upscaleImage(buffer, mime, {
+        width: outputSize.width,
+        height: outputSize.height,
+        signal,
+      });
+      buffer = exported.buffer;
+      mime = exported.mime;
+    }
+    const meta = await this.storeMedia({
+      buffer,
+      mime,
+      filename: "ocean-image-" + Date.now() + "-" + (index + 1) + "." + extensionForMime(mime, "png"),
+      owner: record.id,
+      purpose: "generated-image",
+    });
+    const item = {
+      file_id: meta.id,
+      url: this.mediaUrl(meta, base),
+      mime_type: meta.mime,
+      width: exported?.width || null,
+      height: exported?.height || null,
+      upscaled: Boolean(exported),
+      revised_prompt: result.revisedPrompt || null,
+    };
+    if (returnB64) item.b64_json = buffer.toString("base64");
+    return { item, provider: usedProvider, model: usedModel, fallback: usedFallback, fallback_reason: fallbackReason };
+  }
+
   async generateImagesInner(ctx) {
     const body = ctx.body || {};
     const prompt = String(body.prompt || "").trim();
     if (!prompt) throw new HttpError(400, "prompt is required", { code: "missing_prompt", param: "prompt" });
     if (prompt.length > 8000) throw new HttpError(400, "prompt is limited to 8,000 characters.", { code: "prompt_too_long", param: "prompt" });
     const requested = String(body.model || "ocean-image").slice(0, 200);
-    const { alias, model, fallback } = this.resolveMediaRequest(requested, "image");
+    const { model } = this.resolveMediaRequest(requested, "image");
     this.checkAllowed(ctx.record, requested, { targets: [model] });
     this.checkQuota(ctx.record);
     const count = Math.max(1, Math.min(4, Number(body.n) || 1));
@@ -1464,111 +1599,169 @@ class App {
     const images = await this.collectImageInputs(body, ctx.record);
     const returnB64 = String(body.response_format || "url") === "b64_json";
     const base = publicBaseUrl(ctx.req);
-    let provider = this.mediaProvider("image");
-    if (provider && /^gpt-image/.test(model) && usable(this.providers.openai)) {
-      provider = { id: "openai", provider: this.providers.openai };
-    }
-    if (!provider) {
+    if (!this.mediaProvider("image")) {
       throw new HttpError(503, "Image generation needs a Gemini or OpenAI key. Add one in Settings.", {
         type: "service_unavailable",
         code: "media_not_configured",
       });
     }
-    const useOpenAI = provider.id === "openai";
     const data = [];
     const started = Date.now();
-    let usedModel = model;
-    let usedFallback = false;
-    let usedProvider = provider.id;
-    let fallbackReason = null;
+    let last = null;
     const allowFallback = this.config.media?.imageFallback !== false && body.fallback !== false;
     for (let i = 0; i < count; i += 1) {
-      let result;
-      try {
-        result = useOpenAI
-          ? await openaiImage({ provider: provider.provider, model: useOpenAI && !alias ? model : "gpt-image-1", prompt, size: sizeForAspect(aspect), images, signal: ctx.abort.signal })
-          : await generateImage({ provider: provider.provider, model, prompt, images, aspectRatio: aspect, signal: ctx.abort.signal });
-      } catch (error) {
-        const retryable = !error?.status || [400, 404, 408, 409, 425, 429, 500, 502, 503, 504].includes(error.status) ||
-          ["provider_quota_exceeded", "model_not_found", "upstream_unreachable", "upstream_timeout", "empty_generation"].includes(error?.code);
-        if (fallback && error?.code === "model_not_found") {
-          usedModel = fallback;
-          result = await generateImage({ provider: provider.provider, model: fallback, prompt, images, aspectRatio: aspect, signal: ctx.abort.signal });
-        } else if (allowFallback && retryable) {
-          const [width, height] = sizeForAspectRatio(aspect);
-          try {
-            result = await pollinationsImage({
-              prompt,
-              width,
-              height,
-              signal: ctx.abort.signal,
-              baseUrl: this.config.media?.fallbackBaseUrl,
-              token: this.config.media?.fallbackToken,
-            });
-            usedFallback = true;
-            usedProvider = "pollinations";
-            usedModel = "pollinations";
-            fallbackReason = error.message || "Gemini was unavailable.";
-          } catch (fallbackError) {
-            // The free renderer is best-effort. When it is rate-limited too,
-            // show both reasons so the next step is obvious.
-            error.message = error.message + " The free image fallback also failed: " + fallbackError.message;
-            if (fallbackError.retryAfterS) error.retryAfterS = fallbackError.retryAfterS;
-            throw error;
-          }
-        } else {
-          throw error;
-        }
-      }
-      let buffer = result.data;
-      let mime = result.mime || "image/png";
-      if (!buffer && result.uri) {
-        const response = await fetch(result.uri);
-        if (!response.ok) throw new HttpError(502, "The provider returned an image link that would not download.", { code: "media_download_failed" });
-        buffer = Buffer.from(await response.arrayBuffer());
-        mime = response.headers.get("content-type") || mime;
-      }
-      if (!buffer?.length) throw new HttpError(502, "The provider returned an empty image.", { code: "empty_generation" });
-      let exported = null;
-      if (outputSize) {
-        exported = await upscaleImage(buffer, mime, {
-          width: outputSize.width,
-          height: outputSize.height,
-          signal: ctx.abort.signal,
-        });
-        buffer = exported.buffer;
-        mime = exported.mime;
-      }
-      const meta = await this.storeMedia({
-        buffer,
-        mime,
-        filename: "ocean-image-" + Date.now() + "-" + (i + 1) + "." + extensionForMime(mime, "png"),
-        owner: ctx.record.id,
-        purpose: "generated-image",
+      const asset = await this.generateImageAsset({
+        prompt, record: ctx.record, signal: ctx.abort.signal, aspect, outputSize, images, base,
+        requestedModel: requested, allowFallback, returnB64, index: i,
       });
-      const item = {
-        file_id: meta.id,
-        url: this.mediaUrl(meta, base),
-        mime_type: meta.mime,
-        width: exported?.width || null,
-        height: exported?.height || null,
-        upscaled: Boolean(exported),
-        revised_prompt: result.revisedPrompt || null,
-      };
-      if (returnB64) item.b64_json = buffer.toString("base64");
-      data.push(item);
+      data.push(asset.item);
+      last = asset;
     }
-    this.markProvider(provider.id, null);
+    this.markProvider(last.provider, null);
     this.recordUsage({
-      record: ctx.record, model: requested, upstream: usedModel, provider: usedProvider, usage: null,
+      record: ctx.record, model: requested, upstream: last.model, provider: last.provider, usage: null,
       latencyMs: Date.now() - started, status: 200, stream: false, cached: false, requestId: ctx.requestId, body, text: "",
     });
     sendJson(ctx.res, 200, {
       created: Math.floor(Date.now() / 1000),
       model: requested,
       data,
-      ocean: { kind: "image", provider: usedProvider, upstream: usedModel, fallback: usedFallback, fallback_reason: fallbackReason ? String(fallbackReason).slice(0, 300) : null, aspect_ratio: aspect, width: outputSize?.width || null, height: outputSize?.height || null, eight_k: Boolean(outputSize), request_id: ctx.requestId },
+      ocean: {
+        kind: "image", provider: last.provider, upstream: last.model, fallback: last.fallback,
+        fallback_reason: last.fallback_reason ? String(last.fallback_reason).slice(0, 300) : null,
+        aspect_ratio: aspect, width: outputSize?.width || null, height: outputSize?.height || null,
+        eight_k: Boolean(outputSize), request_id: ctx.requestId,
+      },
     });
+  }
+
+  startChatImage(ctx, body) {
+    if (body.image === false || body.chat_image === false) return null;
+    const text = lastUserMessageText(body.messages);
+    const force = body.image === true ? true : (body.image && typeof body.image === "object" ? body.image : null);
+    const request = detectImageRequest(text, { force });
+    if (!request) return null;
+    ctx.chatImage = { request, promise: this.createChatImage(ctx, request) };
+    ctx.res.setHeader("x-ocean-image", "auto");
+    return ctx.chatImage;
+  }
+
+  async createChatImage(ctx, request) {
+    const started = Date.now();
+    const base = publicBaseUrl(ctx.req);
+    const outputSize = request.eightK ? outputDimensionsFor("8k", request.aspect) : null;
+    const items = [];
+    let last = null;
+    try {
+      const count = Math.max(1, Math.min(4, Number(request.count) || 1));
+      for (let index = 0; index < count; index += 1) {
+        const asset = await this.generateImageAsset({
+          prompt: request.prompt,
+          record: ctx.record,
+          signal: ctx.abort.signal,
+          aspect: request.aspect,
+          outputSize,
+          images: [],
+          base,
+          requestedModel: "ocean-image",
+          allowFallback: this.config.media?.imageFallback !== false,
+          index,
+        });
+        items.push(asset.item);
+        last = asset;
+      }
+      this.markProvider(last.provider, null);
+      const latencyMs = Date.now() - started;
+      this.recordUsage({
+        record: ctx.record, model: "ocean-image", upstream: last.model, provider: last.provider, usage: null,
+        latencyMs, status: 200, stream: false, cached: false, requestId: ctx.requestId,
+        body: { prompt: request.prompt, aspect_ratio: request.aspect, n: count, chat_image: true }, text: "",
+      });
+      return {
+        ok: true, request, items, provider: last.provider, model: last.model,
+        fallback: last.fallback, fallback_reason: last.fallback_reason, latencyMs,
+      };
+    } catch (error) {
+      log("warn", "chat image generation failed", { error: error?.message || String(error), request: ctx.requestId });
+      return {
+        ok: false, request, items: [], error: error?.message || String(error),
+        code: error?.code || "image_failed", latencyMs: Date.now() - started,
+      };
+    }
+  }
+
+  chatImageSummary(result) {
+    return {
+      status: result.ok ? "generated" : "failed",
+      prompt: result.request.prompt,
+      aspect: result.request.aspect,
+      eight_k: Boolean(result.request.eightK),
+      provider: result.provider || null,
+      fallback: Boolean(result.fallback),
+      items: (result.items || []).map((item) => ({
+        file_id: item.file_id, url: item.url, width: item.width, height: item.height, upscaled: item.upscaled,
+      })),
+      ...(result.ok ? {} : { error: result.error }),
+    };
+  }
+
+  async attachChatImage(ctx, response) {
+    if (!ctx.chatImage) return response;
+    const result = await ctx.chatImage.promise;
+    if (!response || typeof response !== "object") return response;
+    const message = response.choices?.[0]?.message;
+    if (result.ok && result.items.length) {
+      if (message) {
+        const images = result.items.map((item) => ({
+          type: "image_url", image_url: { url: item.url },
+          file_id: item.file_id, width: item.width, height: item.height, upscaled: item.upscaled,
+        }));
+        message.images = [...(Array.isArray(message.images) ? message.images : []), ...images];
+        if (typeof message.content === "string") {
+          const missing = result.items.filter((item) => !message.content.includes(item.url));
+          if (missing.length) {
+            message.content = (message.content ? message.content.replace(/\s+$/, "") + "\n\n" : "") + imageMarkdown(missing);
+          }
+        }
+      }
+      response.ocean = { ...(response.ocean || {}), image: this.chatImageSummary(result) };
+      ctx.res.setHeader("x-ocean-image", result.fallback ? "generated:fallback" : "generated:" + result.items.length);
+    } else {
+      response.ocean = { ...(response.ocean || {}), image: this.chatImageSummary(result), image_error: result.error };
+      if (message && typeof message.content === "string" && !message.content.includes(result.error)) {
+        message.content = (message.content ? message.content.replace(/\s+$/, "") + "\n\n" : "") + "Image could not be generated: " + result.error;
+      }
+      ctx.res.setHeader("x-ocean-image", "failed");
+    }
+    return response;
+  }
+
+  async emitChatImage(ctx, { id, created, model }) {
+    if (!ctx.chatImage) return null;
+    const result = await ctx.chatImage.promise;
+    if (result.ok && result.items.length) {
+      sseWrite(ctx.res, {
+        id, object: "chat.completion.chunk", created, model,
+        choices: [{
+          index: 0,
+          delta: {
+            images: result.items.map((item) => ({
+              type: "image_url", image_url: { url: item.url },
+              file_id: item.file_id, width: item.width, height: item.height, upscaled: item.upscaled,
+            })),
+          },
+          finish_reason: null,
+        }],
+        ocean: { image: this.chatImageSummary(result) },
+      });
+    } else {
+      sseWrite(ctx.res, {
+        id, object: "chat.completion.chunk", created, model,
+        choices: [{ index: 0, delta: { content: "\n\nImage could not be generated: " + result.error }, finish_reason: null }],
+        ocean: { image: this.chatImageSummary(result), image_error: result.error },
+      });
+    }
+    return result;
   }
 
   async speech(ctx) {
@@ -1878,6 +2071,7 @@ class App {
     sendJson(ctx.res, 200, {
       object: "ocean.music.answer",
       answer,
+      reasoning: extractReasoning(result.response),
       model: requested,
       upstream: result.upstream,
       ocean: { request_id: ctx.requestId, latency_ms: result.latencyMs },
@@ -2305,6 +2499,9 @@ class App {
     const requested = String(body.model || this.config.defaultModel).slice(0, 200);
     this.checkAllowed(ctx.record, requested, { targets: [requested] });
     this.checkQuota(ctx.record);
+    const imageForce = body.image === true ? true : (body.image && typeof body.image === "object" ? body.image : null);
+    const imageRequest = body.image === false ? null : detectImageRequest(message, { force: imageForce });
+    const imagePromise = imageRequest ? this.createChatImage(ctx, imageRequest) : null;
 
     const history = [];
     for (const item of (Array.isArray(body.history) ? body.history : []).slice(-10)) {
@@ -2324,6 +2521,12 @@ class App {
     } else {
       messages.push({ role: "user", content: message });
     }
+    if (imageRequest) {
+      messages[0] = {
+        ...messages[0],
+        content: messages[0].content + "\n\nAUTO IMAGE: The Ocean server is generating the image the user asked for and will show it beside your reply. Never say you cannot create or render images. Put one short sentence describing the image in 'say'. Prompt: \"" + imageRequest.prompt + "\".",
+      };
+    }
 
     const webSetting = body.web;
     const webDisabled = webSetting === false || webSetting === 0 || (typeof webSetting === "string" && /^(false|off|no|none|0)$/i.test(webSetting.trim()));
@@ -2342,9 +2545,9 @@ class App {
       }
     }
 
-    let text;
+    let meta;
     try {
-      text = await this.completeText(ctx, {
+      meta = await this.completeTextMeta(ctx, {
         model: requested,
         temperature: 0.4,
         max_tokens: 1400,
@@ -2356,11 +2559,16 @@ class App {
       throw new HttpError(502, "Muse's planner did not answer. " + (error.message || "Unknown error."), { code: "muse_failed" });
     }
 
-    const plan = normalizeMusePlan(text);
+    const plan = normalizeMusePlan(meta.text);
+    const image = imagePromise ? await imagePromise : null;
+    if (image) ctx.res.setHeader("x-ocean-image", image.ok ? (image.fallback ? "generated:fallback" : "generated:" + image.items.length) : "failed");
     sendJson(ctx.res, 200, {
       object: "ocean.muse",
       ...publicMusePlan(plan),
       model: requested,
+      reasoning: meta.reasoning || "",
+      image: image?.ok ? this.chatImageSummary(image) : null,
+      image_error: image && !image.ok ? image.error : null,
       file: fileMeta ? publicFile(fileMeta) : null,
       request_id: ctx.requestId,
     });
@@ -2468,7 +2676,7 @@ class App {
     return { text: stripFences(text) };
   }
 
-  async completeText(ctx, { model, messages, response_format, temperature = 0.5, max_tokens = 4000 }) {
+  async completeTextMeta(ctx, { model, messages, response_format, temperature = 0.5, max_tokens = 4000 }) {
     const requested = String(model || this.config.defaultModel);
     const resolved = resolveAlias(this.config, requested);
     const body = { model: requested, messages, temperature, max_tokens, stream: false };
@@ -2476,7 +2684,16 @@ class App {
     const plan = this.buildPlan(resolved, body);
     if (!plan.length) throw new HttpError(503, "No upstream chat provider is configured to write the content.", { code: "no_provider" });
     const result = await this.completeChat({ ...ctx, body }, { body, requested, plan });
-    return extractText(result.response);
+    return {
+      text: extractText(result.response),
+      reasoning: extractReasoning(result.response),
+      upstream: result.upstream,
+      provider: result.provider,
+    };
+  }
+
+  async completeText(ctx, options) {
+    return (await this.completeTextMeta(ctx, options)).text;
   }
 
   async listCreations(ctx) {
@@ -2733,6 +2950,19 @@ class App {
       max_media_minutes: Math.round(MAX_MEDIA_SECONDS / 60),
       file_endpoints: ["POST /v1/files", "GET /v1/files", "GET /v1/files/:id", "GET /v1/files/:id/content", "DELETE /v1/files/:id"],
       reasoning_effort: ["none", "minimal", "low", "medium", "high", "xhigh"],
+      thought_process: {
+        enabled: true,
+        streaming_field: "reasoning_content",
+        non_streaming_field: "reasoning_content",
+        note: "Gemini thinking and deep/max planner steps are returned to clients; pass include_thoughts:false to skip.",
+      },
+      chat_images: {
+        enabled: true,
+        automatic: true,
+        streaming_field: "delta.images",
+        non_streaming_field: "choices[0].message.images",
+        note: 'Ask for an image in any chat message, for example "Draw a sunset over Dublin", or send image:false to skip.',
+      },
       max_context: 1048576,
       muse: {
         enabled: true,
@@ -2784,8 +3014,9 @@ class App {
         chat_grounding: "Relevant cards are added automatically; send \"knowledge\": false to skip.",
       },
       music_status_endpoint: "GET /v1/music/status",
-      api_versions: ["v1"],
+      api_versions: ["v1", "v2"],
       next_version: "2.0",
+      version_aliases: { v1: "/v1", v2: "/v2" },
       agent: {
         enabled: true,
         endpoint: "POST /v1/agent",
@@ -3697,20 +3928,24 @@ async function readJson(req) {
   }
 }
 
-function lastUserText(messages) {
+function lastUserMessageText(messages, max = 4000) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message || message.role !== "user") continue;
-    if (typeof message.content === "string" && message.content.trim()) return message.content.slice(0, 500);
+    if (typeof message.content === "string" && message.content.trim()) return message.content.slice(0, max);
     if (Array.isArray(message.content)) {
       const text = message.content
         .map((part) => (typeof part === "string" ? part : part?.type === "text" ? part.text : ""))
         .join(" ")
         .trim();
-      if (text) return text.slice(0, 500);
+      if (text) return text.slice(0, max);
     }
   }
   return "";
+}
+
+function lastUserText(messages) {
+  return lastUserMessageText(messages, 500);
 }
 
 function validateChatBody(body) {
@@ -3842,6 +4077,12 @@ function extractText(response) {
     return content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("");
   }
   return "";
+}
+
+function extractReasoning(response) {
+  const message = response?.choices?.[0]?.message || {};
+  const value = message.reasoning_content || message.reasoning || "";
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function previewMessages(messages) {

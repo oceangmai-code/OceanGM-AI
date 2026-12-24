@@ -469,6 +469,57 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  function mdRender(text) {
+    if (window.OceanMarkdown && typeof window.OceanMarkdown.render === "function") {
+      return window.OceanMarkdown.render(text || "");
+    }
+    var node = document.createElement("div");
+    node.textContent = text || "";
+    return node.innerHTML.replace(/\n/g, "<br>");
+  }
+
+  function esc(value) {
+    return window.OceanMarkdown ? window.OceanMarkdown.escapeHtml(value) : String(value == null ? "" : value);
+  }
+
+  function updateThoughts(turn, info) {
+    var panel = turn && turn.querySelector(".thoughts");
+    if (!panel) return;
+    var steps = info.steps || [];
+    var has = Boolean(info.live || info.reasoning || steps.length || info.imagePending || info.imageError);
+    panel.hidden = !has;
+    if (!has) return;
+    if (!panel.dataset.init) {
+      panel.open = true;
+      panel.dataset.init = "1";
+    }
+    var summary = panel.querySelector("summary");
+    if (summary) {
+      summary.innerHTML = "<span>Thought process</span>" + (info.live ? '<span class="thoughts-live">Live</span>' : (steps.length ? '<span class="tiny muted">' + steps.length + " step" + (steps.length === 1 ? "" : "s") + "</span>" : ""));
+    }
+    var body = panel.querySelector(".thoughts-body");
+    if (!body) return;
+    var html = "";
+    if (steps.length) {
+      html += '<ul class="thought-steps">' + steps.map(function (step) {
+        return '<li class="thought-step' + (step.error ? " failed" : "") + '">' +
+          '<span class="step-name">' + esc(step.name || step.phase || "step") + "</span>" +
+          (step.verdict ? '<span class="step-meta">' + esc(step.verdict) + "</span>" : "") +
+          (step.ms ? '<span class="step-meta">' + (Math.round(step.ms / 100) / 10) + "s</span>" : "") +
+          (step.skipped ? '<span class="step-meta">skipped</span>' : "") +
+          (step.error ? '<span class="step-meta">' + esc(step.error) + "</span>" : "") +
+          "</li>";
+      }).join("") + "</ul>";
+    }
+    if (info.reasoning) html += '<div class="thought-reasoning">' + esc(info.reasoning) + "</div>";
+    if (info.live && !info.reasoning && !steps.length) {
+      html += '<div class="thought-pending"><span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span><span>Working through it…</span></div>';
+    }
+    if (info.imagePending) html += '<div class="thought-pending"><span class="thinking-dot"></span><span>Generating image…</span></div>';
+    if (info.imageError) html += '<div class="thought-pending">Image: ' + esc(info.imageError) + "</div>";
+    body.innerHTML = html;
+  }
+
   function addTurn(role, text, attachments) {
     var turn = document.createElement("div");
     turn.className = "turn " + role;
@@ -479,6 +530,14 @@
     var label = document.createElement("span");
     label.textContent = role === "user" ? "ASHTON" : "OCEAN";
     who.appendChild(label);
+    turn.appendChild(who);
+    if (role === "assistant") {
+      var thoughts = document.createElement("details");
+      thoughts.className = "thoughts";
+      thoughts.hidden = true;
+      thoughts.innerHTML = '<summary><span>Thought process</span><span class="thoughts-live">Live</span></summary><div class="thoughts-body"></div>';
+      turn.appendChild(thoughts);
+    }
     var say = document.createElement("div");
     say.className = "say";
     if (attachments && attachments.length) {
@@ -499,11 +558,12 @@
       });
       say.appendChild(strip);
     }
-    var body = document.createElement("div");
-    body.className = "say-text";
-    body.textContent = text || "";
-    say.appendChild(body);
-    turn.appendChild(who);
+    if (role === "user" || text) {
+      var body = document.createElement("div");
+      body.className = "say-text";
+      body.textContent = text || "";
+      say.appendChild(body);
+    }
     turn.appendChild(say);
     logEl.appendChild(turn);
     scrollLog();
@@ -716,7 +776,9 @@
 
     var turn = addTurn("assistant", "");
     var say = turn.querySelector(".say");
+    say.classList.add("ocean-md");
     say.innerHTML = '<span class="typing"><b></b><b></b><b></b></span>';
+    updateThoughts(turn, { live: true, reasoning: "", steps: [], imagePending: false, imageError: null });
     setMood("thinking");
     setCaption("");
 
@@ -724,6 +786,23 @@
     abort = controller;
     busy = true;
     var acc = "";
+    var reasoning = "";
+    var steps = [];
+    var imagePending = false;
+    var imageError = null;
+
+    function paintReply() {
+      say.innerHTML = mdRender(rebrand(acc));
+    }
+    function paintThoughts(live) {
+      updateThoughts(turn, {
+        live: live,
+        reasoning: reasoning,
+        steps: steps,
+        imagePending: imagePending,
+        imageError: imageError
+      });
+    }
 
     try {
       var response = await fetch("/v1/chat/completions", {
@@ -770,26 +849,75 @@
             var json;
             try { json = JSON.parse(data); } catch (error) { continue; }
             if (json.error) throw new Error(json.error.message || "The stream failed.");
+            var ocean = json.ocean || {};
+
+            if (ocean.intellect && ocean.intellect.step) {
+              steps.push(ocean.intellect.step);
+              paintThoughts(true);
+            }
+            if (ocean.image) {
+              if (ocean.image.status === "generating") {
+                imagePending = true;
+                imageError = null;
+              } else if (ocean.image.status === "generated") {
+                imagePending = false;
+                imageError = null;
+              } else if (ocean.image.status === "failed") {
+                imagePending = false;
+                imageError = ocean.image.error || "Image generation failed.";
+              }
+              paintThoughts(true);
+            }
+            if (ocean.image_error) {
+              imageError = ocean.image_error;
+              imagePending = false;
+              paintThoughts(true);
+            }
+
             var delta = json.choices && json.choices[0] && json.choices[0].delta;
-            if (!delta || !delta.content) continue;
-            if (acc === "") say.textContent = "";
-            acc += delta.content;
-            say.textContent = rebrand(acc);
-            speakSentence(delta.content);
-            scrollLog();
+            if (!delta) continue;
+            if (delta.reasoning_content || delta.reasoning) {
+              reasoning += delta.reasoning_content || delta.reasoning;
+              paintThoughts(true);
+            }
+            if (Array.isArray(delta.images)) {
+              var addedImage = false;
+              delta.images.forEach(function (image) {
+                var imageUrl = image && image.image_url && image.image_url.url;
+                if (imageUrl && acc.indexOf(imageUrl) === -1) {
+                  acc += (acc ? "\n\n" : "") + "![Generated image](" + imageUrl + ")";
+                  addedImage = true;
+                }
+              });
+              if (addedImage) {
+                imagePending = false;
+                imageError = null;
+                paintReply();
+                paintThoughts(true);
+              }
+            }
+            if (delta.content) {
+              acc += delta.content;
+              paintReply();
+              speakSentence(delta.content);
+              scrollLog();
+            }
           }
         }
       }
 
+      imagePending = false;
       if (!acc) {
         say.textContent = "Nothing came back from the endpoint. Check the model and try again.";
         say.classList.add("error");
+        paintThoughts(false);
       } else {
         var cleaned = stripSignature(acc).trim();
         if (cleaned !== acc) {
           acc = cleaned;
-          say.textContent = acc;
+          paintReply();
         }
+        paintThoughts(false);
         addFeedback(turn, requestId, text, acc);
       }
     } catch (error) {
@@ -801,13 +929,14 @@
       if (!error || error.name !== "AbortError") {
         var message = error && error.message ? error.message : String(error);
         if (acc) {
-          say.textContent = acc + " [" + message + "]";
+          say.innerHTML = mdRender(acc) + "<p>[" + esc(message) + "]</p>";
           say.classList.add("error");
         } else {
           say.textContent = "That did not go through. " + message;
           say.classList.add("error");
         }
       }
+      paintThoughts(false);
     } finally {
       if (controller === abort) {
         abort = null;

@@ -961,6 +961,7 @@ function renderSuggestions() {
   if (!wrap) return;
   const prompts = [
     "Explain your own API in one paragraph.",
+    "Generate an image of a neon-lit Dublin street in the rain, 16:9",
     "Write a Python function that tails a log file.",
     "Use the weather tool for Dublin.",
     "Return JSON with three startup names.",
@@ -1131,9 +1132,44 @@ function renderMessages() {
           ? `<img src="${escapeHtml(attachment.previewUrl)}" alt="${escapeHtml(attachment.name)}">`
           : `<span class="msg-file">${escapeHtml(attachment.name)}</span>`).join("")}</div>`
       : "";
-    const reasoning = message.reasoningSteps?.length
-      ? '<div class="msg-reasoning">' + message.reasoningSteps.map((step) => '<span class="reason-chip' + (step.error ? ' failed' : '') + '">' + escapeHtml(step.name) + (step.verdict ? ' · ' + escapeHtml(step.verdict) : '') + (step.ms ? ' · ' + (Math.round(step.ms / 100) / 10) + 's' : '') + '</span>').join('') + '</div>'
-      : '';
+    const copyButton = !mine && !message.streaming && message.content
+      ? `<button type="button" class="msg-copy" data-copy-text="${escapeHtml(message.content)}">Copy</button>`
+      : "";
+    const reasoningSteps = Array.isArray(message.reasoningSteps) ? message.reasoningSteps : [];
+    const reasoningText = String(message.reasoning || "").trim();
+    const waitingForFirstToken = Boolean(message.streaming && !String(message.content || "").trim() && !reasoningText && !reasoningSteps.length);
+    const imagePending = Boolean(message.imagePending);
+    const hasThoughts = Boolean(reasoningText || reasoningSteps.length || waitingForFirstToken || imagePending || message.imageError);
+    let thoughtHtml = "";
+    if (hasThoughts) {
+      const stepHtml = reasoningSteps.length
+        ? '<ul class="thought-steps">' + reasoningSteps.map((step) => (
+          '<li class="thought-step' + (step.error ? ' failed' : '') + '">' +
+          '<span class="step-name">' + escapeHtml(step.name || step.phase || 'step') + '</span>' +
+          (step.verdict ? '<span class="step-meta">' + escapeHtml(step.verdict) + '</span>' : '') +
+          (step.ms ? '<span class="step-meta">' + (Math.round(step.ms / 100) / 10) + 's</span>' : '') +
+          (step.skipped ? '<span class="step-meta">skipped</span>' : '') +
+          (step.error ? '<span class="step-meta">' + escapeHtml(truncate(step.error, 120)) + '</span>' : '') +
+          '</li>'
+        )).join('') + '</ul>'
+        : '';
+      const reasonHtml = reasoningText ? '<div class="thought-reasoning">' + escapeHtml(reasoningText) + '</div>' : '';
+      const pendingHtml = waitingForFirstToken && !reasoningText
+        ? '<div class="thought-pending">' + (reasoningSteps.length
+            ? '<span>' + escapeHtml(reasoningSteps[reasoningSteps.length - 1].name || 'Working') + '…</span>'
+            : '<span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span><span>Working through it…</span>') + '</div>'
+        : '';
+      const imageHtml = imagePending
+        ? '<div class="thought-pending"><span class="thinking-dot"></span><span>Generating image…</span></div>'
+        : (message.imageError ? '<div class="thought-pending">Image: ' + escapeHtml(message.imageError) + '</div>' : '');
+      const summaryRight = message.streaming
+        ? '<span class="thoughts-live">Live</span>'
+        : (reasoningSteps.length ? '<span class="tiny muted">' + reasoningSteps.length + ' step' + (reasoningSteps.length === 1 ? '' : 's') + '</span>' : '');
+      thoughtHtml = '<details class="thoughts"' + ((message.streaming || hasThoughts) ? ' open' : '') + '>' +
+        '<summary><span>Thought process</span>' + summaryRight + '</summary>' +
+        '<div class="thoughts-body">' + stepHtml + reasonHtml + pendingHtml + imageHtml + '</div>' +
+        '</details>';
+    }
     const meta = [];
     if (message.intellect?.mode) {
       const requested = message.intellect.requested && message.intellect.requested !== message.intellect.mode
@@ -1161,8 +1197,8 @@ function renderMessages() {
         </div>`
       : "";
     return `<div class="msg ${mine ? "msg-user" : "msg-assistant"}" data-index="${index}">
+      ${thoughtHtml}
       <div class="msg-bubble">${attachments}${content}</div>
-      ${reasoning}
       ${tools}
       ${copyButton}
       ${feedback}
@@ -1297,6 +1333,8 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
         renderMessages();
       } else if (event.type === "reasoning") {
         reasoning += event.text;
+        assistant.reasoning = reasoning;
+        renderMessages();
       } else if (event.type === "tool") {
         const index = event.call.index ?? 0;
         const current = toolCalls.get(index) || { id: "", type: "function", function: { name: "", arguments: "" } };
@@ -1307,7 +1345,11 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
       } else if (event.type === "usage") {
         usage = event.usage;
       } else if (event.type === "image") {
-        assistant.content += "\n\n![generated image](" + event.url + ")";
+        assistant.imagePending = false;
+        assistant.imageError = null;
+        if (!assistant.content.includes(event.url)) {
+          assistant.content += (assistant.content ? "\n\n" : "") + "![Generated image](" + event.url + ")";
+        }
         renderMessages();
       } else if (event.type === "meta") {
         assistant.meta = assistant.meta || {};
@@ -1316,15 +1358,27 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
           if (event.meta.intellect.step) {
             assistant.reasoningSteps = assistant.reasoningSteps || [];
             assistant.reasoningSteps.push(event.meta.intellect.step);
-            renderMessages();
           }
-        } else {
-          assistant.meta = event.meta;
+          renderMessages();
         }
+        if (event.meta?.image) {
+          assistant.imageMeta = { ...(assistant.imageMeta || {}), ...event.meta.image };
+          assistant.imagePending = event.meta.image.status === "generating";
+          if (event.meta.image.status === "generated") assistant.imageError = null;
+          if (event.meta.image.status === "failed") assistant.imageError = event.meta.image.error || "Image generation failed.";
+          renderMessages();
+        }
+        if (event.meta?.image_error) {
+          assistant.imageError = event.meta.image_error;
+          assistant.imagePending = false;
+          renderMessages();
+        }
+        if (event.meta && !event.meta.intellect && !event.meta.image && !event.meta.image_error) assistant.meta = event.meta;
       }
     });
 
     assistant.streaming = false;
+    assistant.imagePending = false;
     assistant.requestId = state.currentRequestId;
     assistant.tool_calls = Array.from(toolCalls.values()).filter((call) => call.function.name);
     assistant.usage = usage;
@@ -1428,7 +1482,7 @@ async function streamChat(body, onEvent) {
       const delta = json.choices?.[0]?.delta;
       if (delta) {
         if (delta.content) onEvent({ type: "text", text: delta.content });
-        if (delta.reasoning_content) onEvent({ type: "reasoning", text: delta.reasoning_content });
+        if (delta.reasoning_content || delta.reasoning) onEvent({ type: "reasoning", text: delta.reasoning_content || delta.reasoning });
         if (Array.isArray(delta.tool_calls)) {
           for (const call of delta.tool_calls) onEvent({ type: "tool", call });
         }
@@ -3003,28 +3057,10 @@ function escapeHtml(value) {
 }
 
 function markdown(text) {
-  let html = escapeHtml(text || "");
-  const blocks = [];
-  html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, language, code) => {
-    blocks.push("<pre><code>" + code.replace(/^\n+|\n+$/g, "") + "</code></pre>");
-    return "\u0000" + (blocks.length - 1) + "\u0000";
-  });
-  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
-  html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-  html = html.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/)[^\s)]+)\)/g, '<img src="$2" alt="$1" loading="lazy" decoding="async">');
-  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  // Bare links in a reply become clickable too, without touching links already made.
-  const anchors = [];
-  html = html.replace(/<a\b[^>]*>[\s\S]*?<\/a>/g, (match) => { anchors.push(match); return "\u0001" + (anchors.length - 1) + "\u0001"; });
-  html = html.replace(/(https?:\/\/[^\s<>"']+)/g, (url) => {
-    const clean = url.replace(/[.,;:!?)]+$/, "");
-    const tail = url.slice(clean.length);
-    return '<a href="' + clean + '" target="_blank" rel="noreferrer">' + clean + "</a>" + tail;
-  });
-  html = html.replace(/\u0001(\d+)\u0001/g, (_, index) => anchors[Number(index)]);
-  html = html.split(/\n{2,}/).map((paragraph) => "<p>" + paragraph.replace(/\n/g, "<br>") + "</p>").join("");
-  html = html.replace(/\u0000(\d+)\u0000/g, (_, index) => blocks[Number(index)]);
-  return html;
+  if (window.OceanMarkdown && typeof window.OceanMarkdown.render === "function") {
+    return window.OceanMarkdown.render(text || "");
+  }
+  return "<p>" + escapeHtml(text || "").replace(/\n/g, "<br>") + "</p>";
 }
 
 function safeParse(value) {

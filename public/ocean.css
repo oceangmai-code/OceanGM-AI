@@ -2244,3 +2244,144 @@ html:not([data-platform="web"]) .shortcut-grid > div:nth-child(4) { display: non
 @media (prefers-reduced-transparency: reduce) {
   .platform-gate { background: var(--bg, #050608); }
 }
+
+/* ---------- shared markdown, blue links, images and thought process ---------- */
+:root {
+  --link: light-dark(#0057D9, #6DB8FF);
+  --link-hover: light-dark(#003FA6, #9BD4FF);
+}
+
+.ocean-pagenav { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+.ocean-pagenav .icon-btn { width: 36px; height: 36px; flex: 0 0 auto; }
+@media (max-width: 520px) {
+  .ocean-pagenav { gap: 2px; }
+  .ocean-pagenav .icon-btn { width: 34px; height: 34px; }
+}
+
+.ocean-link,
+.msg-bubble a,
+.talk .turn .say a,
+.muse-say a,
+.answer a,
+.review-text a {
+  color: var(--link) !important;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.ocean-link:hover,
+.msg-bubble a:hover,
+.talk .turn .say a:hover,
+.muse-say a:hover,
+.answer a:hover { color: var(--link-hover) !important; text-decoration-thickness: 2px; }
+
+.ocean-figure {
+  display: block;
+  margin: 10px 0 4px;
+  max-width: 100%;
+}
+.ocean-figure-link { display: block; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); }
+.ocean-figure img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(68vh, 620px);
+  object-fit: contain;
+  background: var(--surface-2);
+}
+.ocean-figure-caption { display: inline-flex; margin-top: 6px; font-size: 0.8125rem; }
+.ocean-code { margin: 10px 0; padding: 10px 12px; border-radius: 10px; background: var(--code-bg); border: 1px solid var(--line); overflow-x: auto; font-family: var(--mono); font-size: 0.8125rem; line-height: 1.5; }
+.ocean-md p { margin: 0 0 8px; }
+.ocean-md p:last-child { margin-bottom: 0; }
+.ocean-md ul, .ocean-md ol { margin: 6px 0 10px; padding-left: 20px; }
+.ocean-md li { margin: 2px 0; }
+.ocean-md h3 { margin: 12px 0 6px; font-size: 1rem; }
+.ocean-md code { font-family: var(--mono); font-size: 0.9em; background: var(--fill); padding: 1px 5px; border-radius: 5px; }
+
+.thoughts {
+  margin: 7px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface, var(--panel)) 72%, transparent);
+  overflow: hidden;
+  max-width: 100%;
+}
+.thoughts[hidden] { display: none !important; }
+.thoughts > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 7px 11px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+.thoughts > summary::-webkit-details-marker { display: none; }
+.thoughts > summary::before { content: "▸"; font-size: 0.7rem; color: var(--muted-2); transition: transform 0.15s ease; }
+.thoughts[open] > summary::before { content: "▾"; }
+.thoughts > summary:hover { color: var(--text); }
+.thoughts > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.thoughts-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-text, var(--link));
+  font-weight: 650;
+}
+.thoughts-live::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: thought-pulse 1.1s ease-in-out infinite;
+}
+@keyframes thought-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.15); } }
+.thoughts-body {
+  padding: 0 11px 10px;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.thought-steps { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.thought-step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 4px 7px; border-radius: 8px; background: var(--fill); border: 1px solid transparent; }
+.thought-step.failed { border-color: color-mix(in srgb, var(--coral, #ff9f0a) 40%, transparent); }
+.thought-step .step-name { color: var(--text); font-weight: 600; text-transform: capitalize; }
+.thought-step .step-meta { color: var(--muted-2); font-size: 0.7rem; font-variant-numeric: tabular-nums; }
+.thought-reasoning { white-space: pre-wrap; border-left: 2px solid var(--line); padding-left: 10px; color: var(--muted); }
+.thought-pending { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+.thought-pending .thinking-dot { background: var(--accent); }
+.thoughts .thinking-label { color: var(--muted); }
+.turn .say.ocean-md { white-space: normal; }
+.turn .say.ocean-md p { margin: 0 0 8px; }
+.turn .say.ocean-md p:last-child { margin-bottom: 0; }
+.turn .say.ocean-md ul, .turn .say.ocean-md ol { margin: 6px 0 10px; padding-left: 20px; }
+.turn .say.ocean-md .ocean-figure { margin-top: 2px; }
+.turn > .thoughts { width: 100%; margin: 0 0 6px; }
+.talk .say .thoughts { margin-top: 0; }
+.talk .say .thoughts-body { color: var(--muted); }
+.muse-say.ocean-md { display: block; }
+.muse-images { margin-top: 8px; }
+.muse-image-error { color: var(--coral, #ff9f0a); font-size: 0.8125rem; margin-top: 6px; }
+.answer .thoughts, .muse .thoughts { text-align: left; }
+.answer .thoughts { margin: 0 0 10px; }
+.muse-say.ocean-md p { margin: 0 0 8px; }
+.muse-say.ocean-md p:last-child { margin-bottom: 0; }
+.muse-say.ocean-md ul, .muse-say.ocean-md ol { margin: 6px 0 10px; padding-left: 20px; }
+@media (prefers-reduced-motion: reduce) {
+  .thoughts-live::before { animation: none; }
+}
+@media (forced-colors: active) {
+  .ocean-link, .msg-bubble a, .talk .turn .say a, .muse-say a, .answer a { color: LinkText !important; }
+  .ocean-figure-link { border-color: CanvasText; }
+}

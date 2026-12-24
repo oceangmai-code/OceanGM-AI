@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { after, before, describe, test } from "node:test";
 import { createApp } from "../src/app.mjs";
 import { MAX_MEDIA_SECONDS, probeMediaDuration } from "../src/files.mjs";
@@ -23,6 +24,7 @@ import { OpenAIProvider } from "../src/providers/openai.mjs";
 import { GeminiProvider, parseDuration } from "../src/providers/gemini.mjs";
 import { applyIntellect, cleanReply } from "../src/intellect.mjs";
 import { withPersona } from "../src/persona.mjs";
+import { detectImageRequest } from "../src/chat-images.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -106,7 +108,7 @@ before(async () => {
           object: "chat.completion",
           created: 1,
           model: body.model,
-          choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(plan) }, finish_reason: "stop" }],
+          choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify(plan), reasoning_content: "Read the request and checked the phone actions." }, finish_reason: "stop" }],
           usage: { prompt_tokens: 30, completion_tokens: 12, total_tokens: 42 },
         });
       }
@@ -149,6 +151,7 @@ before(async () => {
       if (body.stream) {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
+        sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { reasoning_content: "Working out the greeting." }, finish_reason: null }] });
         sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { content: "Hello" }, finish_reason: null }] });
         sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { content: " world" }, finish_reason: null }] });
         sse(res, { id: "mock", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
@@ -488,7 +491,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.10.0");
+    assert.equal(health.payload.version, "1.11.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -2932,7 +2935,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261222a"));
+      assert.ok(html.includes("20261223a"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
@@ -3096,6 +3099,154 @@ describe("OCEAN AI", () => {
       assert.ok(spec.payload.paths["/v1/music/status"]);
       assert.ok(spec.payload.paths["/v1/web/links"]);
       assert.ok(spec.payload.paths["/v1/knowledge"]);
+    });
+  });
+
+  describe("Ocean 1.11: images in chat, thought process, blue links and the v2 path", () => {
+    test("detectImageRequest understands natural image asks and ignores code requests", () => {
+      assert.deepEqual(
+        detectImageRequest("Generate an image of a cat wearing a suit, 16:9, 8k"),
+        { prompt: "a cat wearing a suit", aspect: "16:9", eightK: true, count: 1, explicit: false }
+      );
+      assert.equal(detectImageRequest("Can you create 2 images of a red car?").count, 2);
+      assert.equal(detectImageRequest("draw a sunset over the sea").prompt, "a sunset over the sea");
+      assert.equal(detectImageRequest("/image neon city, two images").prompt, "neon city");
+      assert.equal(detectImageRequest("Write code to generate an image in Python"), null);
+      assert.equal(detectImageRequest("Generate an image generator in Python"), null);
+      assert.equal(detectImageRequest("Explain how to generate an image of a dog"), null);
+      assert.equal(detectImageRequest("Hello, how are you?"), null);
+    });
+
+    test("streamed chat generates an image alongside the answer", async () => {
+      const before = geminiState.calls.filter((entry) => /gemini-3-pro-image/.test(entry.path)).length;
+      const result = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", stream: true, messages: [{ role: "user", content: "Generate an image of a lighthouse at sunset, 16:9" }] },
+      });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.response.headers.get("x-ocean-image"), "auto");
+      const chunks = result.text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+      const parsed = chunks.map((line) => JSON.parse(line.slice(6)));
+      const imageChunk = parsed.find((chunk) => Array.isArray(chunk.choices?.[0]?.delta?.images));
+      assert.ok(imageChunk, "stream includes a delta.images event");
+      assert.match(imageChunk.choices[0].delta.images[0].image_url.url, /\/public\/media\/file_/);
+      assert.equal(imageChunk.ocean.image.status, "generated");
+      assert.equal(geminiState.calls.filter((entry) => /gemini-3-pro-image/.test(entry.path)).length, before + 1);
+    });
+
+    test("non-stream chat returns the image as message.images and markdown", async () => {
+      const result = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", temperature: 0, messages: [{ role: "user", content: "draw a red bicycle" }] },
+      });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.response.headers.get("x-ocean-image"), "generated:1");
+      assert.ok(Array.isArray(result.payload.choices[0].message.images));
+      assert.match(result.payload.choices[0].message.images[0].image_url.url, /\/public\/media\/file_/);
+      assert.match(result.payload.choices[0].message.content, /!\[Generated image\]\(.+public\/media\/file_/);
+      assert.equal(result.payload.ocean.image.status, "generated");
+    });
+
+    test("image:false leaves an ordinary chat untouched", async () => {
+      const before = geminiState.calls.filter((entry) => /gemini-3-pro-image/.test(entry.path)).length;
+      const result = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", image: false, messages: [{ role: "user", content: "draw a red bicycle" }] },
+      });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.payload.choices[0].message.images, undefined);
+      assert.equal(geminiState.calls.filter((entry) => /gemini-3-pro-image/.test(entry.path)).length, before);
+    });
+
+    test("Muse draws an image and returns its thought process", async () => {
+      openAIState.musePlans.push({ say: "Here is your blue whale.", actions: [], follow_up: "" });
+      const result = await call("/v1/muse", {
+        method: "POST",
+        body: { message: "Generate an image of a blue whale", model: "ocean" },
+      });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.response.headers.get("x-ocean-image"), "generated:1");
+      assert.equal(result.payload.image.status, "generated");
+      assert.match(result.payload.image.items[0].url, /\/public\/media\/file_/);
+      assert.match(result.payload.reasoning, /Read the request/);
+    });
+
+    test("intellect:auto is classified as adaptive instead of becoming a literal auto mode", async () => {
+      const result = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", intellect: "auto", stream: true, messages: [{ role: "user", content: "Explain why the sky is blue in two sentences." }] },
+      });
+      assert.equal(result.response.status, 200);
+      assert.notEqual(result.response.headers.get("x-ocean-intellect"), "auto");
+      assert.ok(["instant", "standard", "deep", "max"].includes(result.response.headers.get("x-ocean-intellect")));
+      const chunks = result.text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+      const parsed = chunks.map((line) => JSON.parse(line.slice(6)));
+      const meta = parsed.find((chunk) => chunk.ocean?.intellect?.mode);
+      assert.equal(meta.ocean.intellect.auto, true);
+    });
+
+    test("streamed replies carry reasoning_content for the Thought process panel", async () => {
+      const result = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", stream: true, messages: [{ role: "user", content: "Say hello" }] },
+      });
+      assert.equal(result.response.status, 200);
+      const chunks = result.text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+      const parsed = chunks.map((line) => JSON.parse(line.slice(6)));
+      assert.ok(parsed.some((chunk) => chunk.choices?.[0]?.delta?.reasoning_content === "Working out the greeting."));
+    });
+
+    test("v2 routes answer alongside v1 and are advertised", async () => {
+      const models = await call("/v2/models");
+      assert.equal(models.response.status, 200);
+      assert.ok(models.payload.data.some((model) => model.id === "ocean"));
+      const chat = await call("/v2/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", messages: [{ role: "user", content: "v2 hello" }] },
+      });
+      assert.equal(chat.response.status, 200);
+      assert.match(chat.payload.choices[0].message.content, /mock reply/);
+      const caps = await call("/v1/capabilities");
+      assert.ok(caps.payload.api_versions.includes("v2"));
+      assert.equal(caps.payload.chat_images.enabled, true);
+      assert.equal(caps.payload.thought_process.enabled, true);
+      const spec = await call("/openapi.json");
+      assert.ok(spec.payload.paths["/v2/chat/completions"]);
+      assert.ok(spec.payload.paths["/v2/models"]);
+    });
+
+    test("every chat surface shares blue links, images and a Thought process panel", async () => {
+      const base = "http://127.0.0.1:" + app._port;
+      const markdown = await fetch(base + "/markdown.js").then((response) => response.text());
+      assert.match(markdown, /OceanMarkdown/);
+      assert.match(markdown, /ocean-link/);
+      assert.match(markdown, /ocean-figure/);
+      const sandbox = { window: {} };
+      vm.runInNewContext(markdown, sandbox);
+      const rendered = sandbox.window.OceanMarkdown.render("See [docs](https://docs.python.org) or https://example.com.\n\n![Generated image](https://example.com/pic.png)");
+      assert.match(rendered, /class="ocean-link" href="https:\/\/docs\.python\.org"/);
+      assert.match(rendered, /<img src="https:\/\/example\.com\/pic\.png"/);
+      assert.match(sandbox.window.OceanMarkdown.render("<script>alert(1)</script>"), /&lt;script&gt;/);
+      const css = await fetch(base + "/ocean.css").then((response) => response.text());
+      assert.match(css, /--link: light-dark/);
+      assert.match(css, /\.thoughts/);
+      assert.match(css, /\.ocean-figure/);
+      for (const [pagePath, scriptName] of [["/", "app.js"], ["/talk", "talk.js"], ["/muse", "muse.js"], ["/studio", "studio.js"]]) {
+        const html = await fetch(base + pagePath).then((response) => response.text());
+        assert.match(html, /\/markdown\.js\?v=/, pagePath + " loads the shared markdown renderer");
+        const script = await fetch(base + "/" + scriptName).then((response) => response.text());
+        assert.match(script, /OceanMarkdown/, scriptName + " uses OceanMarkdown");
+        assert.match(script, /Thought process/, scriptName + " renders the Thought process panel");
+        assert.match(script, /reasoning/, scriptName + " reads reasoning");
+      }
+      const museHtml = await fetch(base + "/muse").then((response) => response.text());
+      const studioHtml = await fetch(base + "/studio").then((response) => response.text());
+      assert.match(museHtml, /class="ocean-pagenav"/);
+      assert.match(studioHtml, /class="ocean-pagenav"/);
+      assert.match(await fetch(base + "/app.js").then((response) => response.text()), /delta\.images/);
+      const sw = await fetch(base + "/sw.js").then((response) => response.text());
+      assert.match(sw, /ocean-shell-v29/);
+      assert.match(sw, /markdown\.js/);
     });
   });
 

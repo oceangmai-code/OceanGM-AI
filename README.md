@@ -1,5 +1,12 @@
 # OCEAN AI
 
+**v1.11 — images in every chat, thought process, blue links and the /v2 runway.**
+- **Images inside chat.** Ask for a picture in plain words in Playground, Talk, Muse or Studio (`"Generate an image of a lighthouse at sunset, 16:9"`). The server generates it alongside the answer and returns it as `delta.images` when streaming or `choices[0].message.images` plus a markdown image when not. `"image": false` skips it, and `"image": {"prompt": "...", "aspect": "16:9", "size": "8k"}` forces one.
+- **Thought process.** Gemini thinking and deep/max planner steps stream as `reasoning_content` and `ocean.intellect.step`, and every chat surface shows them in a collapsible **Thought process** panel.
+- **Blue clickable links everywhere.** A shared dependency-free renderer (`public/markdown.js`) converts markdown links, bare URLs and images consistently in the console, Talk, Muse and Studio, styled as blue links with accessible contrast.
+- **Easier page-to-page movement.** Muse and Studio headers now carry the same page switcher as Talk (Console, Talk, Muse, Studio, Create), and all four surfaces share one visual language.
+- **Ready for 2.0.** Every `/v1` route also answers under `/v2`, `/v1/capabilities` advertises `api_versions: ["v1", "v2"]`, and the OpenAPI document lists both. `next_version: "2.0"` and the cut checklist remain in [V2.md](/V2.md).
+
 **v1.10 — the music fix, knowledge and links release.**
 - **Music lab fixed.** Media and download links now use the host the request actually reached, so audio plays and downloads on Render, a tunnel or a custom domain (a root-only forward no longer breaks `/public/media`). `GET /v1/music/status` says which music engine is active and exactly why hosted Lyria is or isn't available. Studio's Music tab gained a **Hosted AI song (Gemini Lyria)** form that either generate a song or report the provider's own reason and render with Ocean's offline composer instead.
 - **146 verified facts built in.** `src/knowledge.mjs` holds reference cards across science, maths, computing, AI, history, geography, music, health, finance, law and language. Relevant cards are injected into chat automatically (`x-ocean-knowledge`), searchable via `GET /v1/knowledge?q=`, and removable with `"knowledge": false`.
@@ -218,6 +225,21 @@ Every alias falls through an ordered chain. You can override the chain per reque
 ```
 
 Any raw upstream model id also works: `gemini-4-carbon`, `superbot`, `claude-sonnet-5-5`, `gpt-6.2-astra`, and so on. The relay catalog is merged into `GET /v1/models`.
+
+## Images in chat, thought process and links
+
+**Images in any chat.** Ask for a picture in ordinary words, for example `"Generate an image of a lighthouse at sunset, 16:9"`. The chat request stays a normal chat request; Ocean generates the image alongside the answer.
+
+- Streaming: a `delta.images` event arrives before `[DONE]`, and the same summary is in `ocean.image`.
+- Non-streaming: the image is in `choices[0].message.images` and a markdown image link is appended to `choices[0].message.content`.
+- Forcing or skipping: send `"image": false` to skip detection, `"image": true` to use the message as the prompt, or `"image": {"prompt": "...", "aspect": "16:9", "size": "8k", "n": 1}`.
+- Failure never loses the text answer: if the image provider is unavailable, the chat still completes and the error is shown in `ocean.image.error` (or the `Image could not be generated:` line).
+
+**Thought process.** Thinking models return their reasoning as `reasoning_content` on streamed deltas and non-streamed choices. Deep and max intellect runs also emit `ocean.intellect.step` events. The console, Talk, Muse and Studio show both in a collapsible **Thought process** panel. Send `"include_thoughts": false` to skip Gemini thinking output.
+
+**Blue links.** `public/markdown.js` is shared by every chat surface. It renders `[label](https://...)`, bare URLs and images with safe attributes; `ocean.css` styles those links in accessible blue in both themes.
+
+**v2 API runway.** Every `/v1` route also answers under `/v2`, and `/v1/capabilities` advertises `api_versions: ["v1", "v2"]` alongside `next_version: "2.0"`.
 
 ## API surface
 
@@ -605,6 +627,8 @@ src/media.mjs           images, video, speech, music
 src/synth.mjs           local synth and composition renderer
 src/deliberate.mjs      plan, draft, critique, revise
 src/intellect.mjs       adaptive effort and prompts
+src/chat-images.mjs     automatic image intent detection for chat
+public/markdown.js      shared markdown, blue links and images for every surface
 public/                 studio, console, talk, muse, install
 test/server.test.mjs    the suite
 data/                   keys, files, usage, agent workspaces

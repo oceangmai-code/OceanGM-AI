@@ -420,6 +420,28 @@
     return message;
   }
 
+  function mdRender(text) {
+    if (window.OceanMarkdown && typeof window.OceanMarkdown.render === "function") {
+      return window.OceanMarkdown.render(text || "");
+    }
+    var node = document.createElement("div");
+    node.textContent = text || "";
+    return node.innerHTML.replace(/\n/g, "<br>");
+  }
+
+  function thoughtsBlock(reasoning) {
+    if (!String(reasoning || "").trim()) return null;
+    var details = el("details", "thoughts");
+    details.open = true;
+    var summary = el("summary");
+    summary.innerHTML = "<span>Thought process</span>";
+    details.appendChild(summary);
+    var body = el("div", "thoughts-body");
+    body.appendChild(el("div", "thought-reasoning", reasoning));
+    details.appendChild(body);
+    return details;
+  }
+
   function renderThread() {
     var host = $("thread");
     if (!host) return;
@@ -443,7 +465,19 @@
         head.appendChild(svgIcon("mark"));
         head.appendChild(el("span", null, "Muse · " + timeAgo(message.at)));
         item.appendChild(head);
-        item.appendChild(el("div", "muse-say", message.text));
+        var thoughts = thoughtsBlock(message.reasoning);
+        if (thoughts) item.appendChild(thoughts);
+        var say = el("div", "muse-say ocean-md");
+        say.innerHTML = mdRender(message.text);
+        item.appendChild(say);
+        if (message.image && Array.isArray(message.image.items) && message.image.items.length) {
+          var media = el("div", "muse-images ocean-md");
+          media.innerHTML = mdRender(message.image.items.map(function (entry) {
+            return entry && entry.url ? "![Generated image](" + entry.url + ")" : "";
+          }).filter(Boolean).join("\n\n"));
+          item.appendChild(media);
+        }
+        if (message.imageError) item.appendChild(el("div", "muse-image-error", "Image could not be generated: " + message.imageError));
         if (message.followUp) item.appendChild(el("div", "muse-ask", message.followUp));
         if (Array.isArray(message.actions) && message.actions.length) {
           var actions = el("div", "actions");
@@ -1412,10 +1446,13 @@
       if (result.goal && !actions.some(function (action) { return action.type === "goal"; })) {
         actions.push(Object.assign({ id: "act_goal_" + Date.now(), type: "goal", label: "Save goal: " + result.goal.title }, result.goal));
       }
-      threadMessage("muse", result.reply || "I have that ready.", {
+      threadMessage("muse", result.reply || (result.image ? "Here is the image." : "I have that ready."), {
         actions: actions,
         followUp: result.follow_up || null,
         model: result.model || null,
+        reasoning: result.reasoning || "",
+        image: result.image || null,
+        imageError: result.image_error || null,
       });
       setStatus("Ready", "live");
       if (state.settings.speak) speak(result.reply || "");

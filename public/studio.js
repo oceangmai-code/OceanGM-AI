@@ -131,6 +131,9 @@
   }
 
   function md(source) {
+    if (window.OceanMarkdown && typeof window.OceanMarkdown.render === "function") {
+      return window.OceanMarkdown.render(source || "");
+    }
     var html = esc(source);
     var fences = html.split(BT + BT + BT);
     var blocks = [];
@@ -763,7 +766,10 @@
       var body = { question: question };
       if (state.musicFile && state.musicFile.file_id) body.file_id = state.musicFile.file_id;
       var data = await api("/v1/music/ask", { method: "POST", body: body });
-      host.innerHTML = md(data.answer || "No answer came back.");
+      var thought = data.reasoning
+        ? '<details class="thoughts" open><summary><span>Thought process</span></summary><div class="thoughts-body"><div class="thought-reasoning">' + esc(data.reasoning) + "</div></div></details>"
+        : "";
+      host.innerHTML = thought + md(data.answer || "No answer came back.");
     } catch (error) {
       host.innerHTML = '<p class="muted">' + esc(error.message) + "</p>";
     } finally {
@@ -876,7 +882,28 @@
     var content = [{ type: "text", text: question }];
     if (state.webFile && state.webFile.file_id) content.push({ type: "file", file: { file_id: state.webFile.file_id } });
     var accumulated = "";
+    var reasoning = "";
     var webUsed = "off";
+    var imagePending = false;
+    var imageError = null;
+
+    function paintWeb(live, footnote) {
+      var html = "";
+      if (reasoning || imagePending || imageError) {
+        html += '<details class="thoughts" open><summary><span>Thought process</span>' +
+          (live ? '<span class="thoughts-live">Live</span>' : "") + "</summary>" +
+          '<div class="thoughts-body">' +
+          (reasoning ? '<div class="thought-reasoning">' + esc(reasoning) + "</div>" : "") +
+          (!reasoning && live ? '<div class="thought-pending"><span class="thinking-dot"></span><span class="thinking-dot"></span><span class="thinking-dot"></span><span>Working through it…</span></div>' : "") +
+          (imagePending ? '<div class="thought-pending"><span class="thinking-dot"></span><span>Generating image…</span></div>' : "") +
+          (imageError ? '<div class="thought-pending">Image: ' + esc(imageError) + "</div>" : "") +
+          "</div></details>";
+      }
+      html += md(accumulated);
+      if (footnote) html += footnote;
+      host.innerHTML = html;
+    }
+
     try {
       var response = await fetch("/v1/chat/completions", {
         method: "POST",
@@ -893,19 +920,45 @@
       }
       await readSse(response, function (payload) {
         if (payload.error) throw new Error(payload.error.message || "The answer failed.");
-        var delta = payload.choices && payload.choices[0] && payload.choices[0].delta && payload.choices[0].delta.content;
-        if (delta) {
-          accumulated += delta;
-          host.innerHTML = md(accumulated);
+        var ocean = payload.ocean || {};
+        if (ocean.image) {
+          if (ocean.image.status === "generating") { imagePending = true; imageError = null; }
+          else if (ocean.image.status === "generated") { imagePending = false; imageError = null; }
+          else if (ocean.image.status === "failed") { imagePending = false; imageError = ocean.image.error || "Image generation failed."; }
+          paintWeb(true);
+        }
+        if (ocean.image_error) { imageError = ocean.image_error; imagePending = false; paintWeb(true); }
+        var delta = payload.choices && payload.choices[0] && payload.choices[0].delta;
+        if (!delta) return;
+        if (delta.reasoning_content || delta.reasoning) {
+          reasoning += delta.reasoning_content || delta.reasoning;
+          paintWeb(true);
+        }
+        if (Array.isArray(delta.images)) {
+          var added = false;
+          delta.images.forEach(function (image) {
+            var url = image && image.image_url && image.image_url.url;
+            if (url && accumulated.indexOf(url) === -1) {
+              accumulated += (accumulated ? "\n\n" : "") + "![Generated image](" + url + ")";
+              added = true;
+            }
+          });
+          if (added) { imagePending = false; imageError = null; paintWeb(true); }
+        }
+        if (delta.content) {
+          accumulated += delta.content;
+          paintWeb(true);
         }
       });
-      if (!accumulated) accumulated = "No answer came back. Try a different question.";
-      host.innerHTML = md(accumulated) + '<p class="source-line">Live web: ' + esc(webUsed) + "</p>";
+      imagePending = false;
+      if (!accumulated && !imageError) accumulated = "No answer came back. Try a different question.";
+      paintWeb(false, '<p class="source-line">Live web: ' + esc(webUsed) + "</p>");
     } catch (error) {
+      imagePending = false;
       if (error && error.name === "AbortError") {
-        host.innerHTML = (accumulated ? md(accumulated) : "") + '<p class="source-line">Stopped.</p>';
+        paintWeb(false, '<p class="source-line">Stopped.</p>');
       } else if (accumulated) {
-        host.innerHTML = md(accumulated) + '<p class="source-line">' + esc(error.message || "The stream stopped early.") + "</p>";
+        paintWeb(false, '<p class="source-line">' + esc(error.message || "The stream stopped early.") + "</p>");
       } else {
         host.innerHTML = '<p class="muted">' + esc(error.message || "The request failed.") + "</p>";
       }

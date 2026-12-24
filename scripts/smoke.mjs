@@ -39,6 +39,9 @@ status.response.ok ? ok("public status", (status.json?.models || []).length + " 
 const models = await request("/v1/models");
 (models.response.ok && (models.json?.data || []).length) ? ok("models", models.json.data.length + " total") : fail("models", models.response.status);
 
+const v2models = await request("/v2/models");
+(v2models.response.ok && (v2models.json?.data || []).length) ? ok("v2 route", v2models.json.data.length + " models") : fail("v2 route", v2models.response.status);
+
 const unauthorized = await request("/v1/models", { auth: false });
 unauthorized.response.status === 401 ? ok("401 without a key") : fail("401 without a key", unauthorized.response.status);
 
