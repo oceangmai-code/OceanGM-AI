@@ -6,14 +6,28 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.11.0";
+export const VERSION = "1.11.1";
+
+// Gemini's free tier serves the 4-tier models in bursts: top tiers can be
+// out of quota, busy or slow while the flash-lite lanes still answer. Trying
+// the busy model after the healthy ones keeps a reply possible and fast.
+const GEMINI_CHAT_CHAIN = [
+  "gemini-4-carbon",
+  "gemini-4-neon",
+  "gemini-4-helium",
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-3.1-flash-lite",
+];
 
 export const ALIASES = {
   ocean: {
     id: "ocean",
     display: "Ocean",
     description: "The default model. Gemini 4 Carbon reasoning, automatic fallback, full tool use.",
-    targets: ["superbot", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-3.8-flash"],
+    targets: ["superbot", ...GEMINI_CHAT_CHAIN],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json", "reasoning"],
@@ -25,7 +39,7 @@ export const ALIASES = {
     id: "ocean-pro",
     display: "Ocean Pro",
     description: "Deep reasoning for hard problems. Gemini 4 Carbon first, with a live fallback chain.",
-    targets: ["superbot", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-3.8-flash"],
+    targets: ["superbot", ...GEMINI_CHAT_CHAIN],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json", "reasoning"],
@@ -37,7 +51,7 @@ export const ALIASES = {
     id: "ocean-ultra",
     display: "Ocean Ultra",
     description: "Maximum test-time compute: a two- or three-draft panel, a judge, synthesis and a final critique on every request.",
-    targets: ["superbot", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-3.8-flash"],
+    targets: ["superbot", ...GEMINI_CHAT_CHAIN],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json", "reasoning"],
@@ -49,7 +63,7 @@ export const ALIASES = {
     id: "ocean-deep",
     display: "Ocean Deep",
     description: "Deliberate mode: a plan, a draft, an independent critique and a revision for every request.",
-    targets: ["superbot", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-3.8-flash"],
+    targets: ["superbot", ...GEMINI_CHAT_CHAIN],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json", "reasoning"],
@@ -61,7 +75,7 @@ export const ALIASES = {
     id: "ocean-neon",
     display: "Ocean Neon",
     description: "Frontier intelligence with faster end-to-end completion. Gemini 4 Neon.",
-    targets: ["gemini-4-neon", "superbot", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-helium", "gemini-3.8-flash"],
+    targets: ["gemini-4-neon", "superbot", ...GEMINI_CHAT_CHAIN.filter((model) => model !== "gemini-4-neon")],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json", "reasoning"],
@@ -73,7 +87,7 @@ export const ALIASES = {
     id: "ocean-hydrogen",
     display: "Ocean Hydrogen",
     description: "Everyday coding and agentic work at a lower price. Gemini 4 Hydrogen.",
-    targets: ["gemini-4-hydrogen", "superbot-fast", "gemini-3.8-flash", "gemini-4-helium", "gemini-3.1-flash-lite"],
+    targets: ["gemini-4-hydrogen", "superbot-fast", "gemini-4-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json"],
@@ -85,7 +99,7 @@ export const ALIASES = {
     id: "ocean-flash",
     display: "Ocean Flash",
     description: "The fast lane. Gemini 3.8 Flash with the relay as backup.",
-    targets: ["superbot-fast", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"],
+    targets: ["superbot-fast", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-4-helium"],
     context_length: 1048576,
     max_output_tokens: 65536,
     capabilities: ["text", "vision", "audio", "video", "pdf", "tools", "json"],
@@ -97,7 +111,7 @@ export const ALIASES = {
     id: "ocean-fast",
     display: "Ocean Fast",
     description: "The relay's lowest-latency route. No thinking overhead, good for classification and extraction.",
-    targets: ["superbot-fast", "gemini-3.8-flash", "gemini-4-hydrogen"],
+    targets: ["superbot-fast", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
     context_length: 500000,
     max_output_tokens: 393216,
     capabilities: ["text", "vision", "tools", "json"],
@@ -109,7 +123,7 @@ export const ALIASES = {
     id: "ocean-omni",
     display: "Ocean Omni",
     description: "The relay's multimodal route, for mixed text, image and audio work.",
-    targets: ["superbot-omni", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-helium"],
+    targets: ["superbot-omni", "gemini-4-neon", "gemini-4-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"],
     context_length: 1000000,
     max_output_tokens: 393216,
     capabilities: ["text", "vision", "audio", "video", "tools", "json"],
@@ -165,6 +179,10 @@ const DEFAULT_CONFIG = {
   route: "auto",
   concurrency: 8,
   requestTimeoutMs: 180000,
+  // Cap for a single upstream attempt before the next model in the chain is
+  // tried. 0 uses the per-mode default (15s instant, 30s standard, 60s deep),
+  // so one slow or hanging free-tier model cannot hold the whole request.
+  attemptTimeoutMs: 0,
   pricing: {},
   // The model the "brain" provider should serve when it is configured. Null
   // means the alias falls back to its usual targets.
@@ -357,6 +375,10 @@ export function loadConfig() {
   if (process.env.OCEAN_LOG_PROMPTS) config.logPrompts = parseBool(process.env.OCEAN_LOG_PROMPTS, config.logPrompts);
   if (process.env.OCEAN_SAFETY) config.safety = process.env.OCEAN_SAFETY;
   if (process.env.OCEAN_ROUTE) config.route = process.env.OCEAN_ROUTE;
+  if (process.env.OCEAN_ATTEMPT_TIMEOUT_MS) {
+    const attemptMs = Number(process.env.OCEAN_ATTEMPT_TIMEOUT_MS);
+    if (Number.isFinite(attemptMs) && attemptMs > 0) config.attemptTimeoutMs = attemptMs;
+  }
   if (process.env.OCEAN_PLANNER_MODEL) config.intellect.plannerModel = process.env.OCEAN_PLANNER_MODEL;
   if (process.env.OCEAN_CRITIC_MODEL) config.intellect.criticModel = process.env.OCEAN_CRITIC_MODEL;
   if (process.env.OCEAN_PRIMARY_MODEL) config.intellect.primaryModel = process.env.OCEAN_PRIMARY_MODEL;

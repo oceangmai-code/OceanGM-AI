@@ -19,16 +19,27 @@ const MAX_ROUTES = 200;
 const COOLDOWN_DEFAULT_MS = 60 * 1000;
 const COOLDOWN_TIER_MS = 6 * 3600 * 1000;
 const COOLDOWN_MAX_MS = 24 * 3600 * 1000;
+// A 503 "high demand" usually clears within a minute; a timeout is the same
+// kind of spike, rested a little longer so the next request is not wasted.
+const COOLDOWN_BUSY_MS = 60 * 1000;
+const COOLDOWN_TIMEOUT_MS = 2 * 60 * 1000;
 
 export function cooldownMsFor(error) {
   if (!error) return 0;
-  const status = Number(error.status || error.upstreamStatus || 0);
+  const status = Number(error.status || 0);
+  const upstream = Number(error.upstreamStatus || 0);
   const code = String(error.code || "");
-  const quota = status === 429 || code === "model_unavailable" || code === "provider_quota_exceeded";
-  if (!quota) return 0;
   const hinted = Number(error.retryAfterS) > 0 ? Number(error.retryAfterS) * 1000 : 0;
-  const floor = code === "model_unavailable" ? COOLDOWN_TIER_MS : COOLDOWN_DEFAULT_MS;
-  return Math.min(COOLDOWN_MAX_MS, Math.max(COOLDOWN_DEFAULT_MS, hinted, floor));
+  const quota = status === 429 || upstream === 429 || code === "model_unavailable" || code === "provider_quota_exceeded";
+  if (quota) {
+    const floor = code === "model_unavailable" ? COOLDOWN_TIER_MS : COOLDOWN_DEFAULT_MS;
+    return Math.min(COOLDOWN_MAX_MS, Math.max(COOLDOWN_DEFAULT_MS, hinted, floor));
+  }
+  if (upstream === 503 || status === 503 || code === "upstream_timeout") {
+    const floor = code === "upstream_timeout" ? COOLDOWN_TIMEOUT_MS : COOLDOWN_BUSY_MS;
+    return Math.min(COOLDOWN_MAX_MS, Math.max(floor, hinted));
+  }
+  return 0;
 }
 
 function round(value, places = 1) {

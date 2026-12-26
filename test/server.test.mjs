@@ -209,7 +209,7 @@ before(async () => {
     return json(res, 404, { error: { message: "no mock route " + url.pathname } });
   });
 
-  geminiState = { calls: [], uploads: [], unavailable: new Set() };
+  geminiState = { calls: [], uploads: [], unavailable: new Set(), hang: new Set(), busy: new Set() };
   mockGemini = await startMock(async (req, res) => {
     const url = new URL(req.url, "http://mock");
     const chunks = [];
@@ -298,6 +298,17 @@ before(async () => {
       if (modelName.startsWith("mock-")) {
         return json(res, 404, { error: { message: "unknown gemini model " + modelName } });
       }
+      if (geminiState.busy.has(modelName)) {
+        return json(res, 503, { error: { code: 503, status: "UNAVAILABLE", message: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later." } });
+      }
+      if (geminiState.hang.has(modelName)) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          res.on("close", () => { clearTimeout(timer); resolve(); });
+        });
+        if (res.destroyed || res.writableEnded) return;
+        return json(res, 504, { error: { message: "mock model never answered" } });
+      }
       if (geminiState.unavailable.has(modelName)) {
         return json(res, 429, {
           error: {
@@ -333,6 +344,17 @@ before(async () => {
     }
     if (req.method === "POST" && url.pathname.endsWith(":streamGenerateContent")) {
       const streamModel = url.pathname.match(/models\/([^:]+):/)?.[1] || "";
+      if (geminiState.busy.has(streamModel)) {
+        return json(res, 503, { error: { code: 503, status: "UNAVAILABLE", message: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later." } });
+      }
+      if (geminiState.hang.has(streamModel)) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          res.on("close", () => { clearTimeout(timer); resolve(); });
+        });
+        if (res.destroyed || res.writableEnded) return;
+        return json(res, 504, { error: { message: "mock model never answered" } });
+      }
       if (geminiState.unavailable.has(streamModel)) {
         return json(res, 429, {
           error: {
@@ -491,7 +513,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.11.0");
+    assert.equal(health.payload.version, "1.11.1");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -2714,6 +2736,9 @@ describe("OCEAN AI", () => {
         assert.equal(cooldownMsFor({ status: 429, code: "model_unavailable" }), 6 * 3600 * 1000);
         assert.equal(cooldownMsFor({ status: 429, retryAfterS: 48 * 3600 }), 24 * 3600 * 1000);
         assert.equal(cooldownMsFor({ status: 500 }), 0);
+        // A busy (503) or timed-out model is rested briefly so the next request skips it.
+        assert.equal(cooldownMsFor({ status: 502, upstreamStatus: 503 }), 60 * 1000);
+        assert.equal(cooldownMsFor({ status: 504, code: "upstream_timeout" }), 2 * 60 * 1000);
       } finally {
         await fsp.rm(dir, { recursive: true, force: true });
       }
@@ -2776,48 +2801,184 @@ describe("OCEAN AI", () => {
         const key = fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim();
         const base = "http://127.0.0.1:" + localServer.address().port;
         const generatedFor = (model) => geminiState.calls.filter((c) => c.path.includes("models/" + model + ":")).length;
-        const baseCalls = { carbon: generatedFor("gemini-4-carbon"), neon: generatedFor("gemini-4-neon"), hydrogen: generatedFor("gemini-4-hydrogen") };
+        const baseCalls = { carbon: generatedFor("gemini-4-carbon"), neon: generatedFor("gemini-4-neon"), helium: generatedFor("gemini-4-helium") };
         const sinceBase = (model, key) => generatedFor(model) - baseCalls[key];
 
-        // First call: carbon and neon answer 429 (limit 0), so it lands on hydrogen.
+        // First call: carbon and neon answer 429 (limit 0), so it lands on helium.
         const first = await fetch(base + "/v1/chat/completions", {
           method: "POST",
           headers: { authorization: "Bearer " + key, "content-type": "application/json" },
-          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "tier probe one" }] }),
+          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "Explain why tier probe one works." }] }),
         });
         assert.equal(first.status, 200);
         const payload = await first.json();
-        assert.equal(payload.ocean.upstream, "gemini-4-hydrogen");
+        assert.equal(payload.ocean.upstream, "gemini-4-helium");
         assert.equal(sinceBase("gemini-4-carbon", "carbon"), 1);
         assert.equal(sinceBase("gemini-4-neon", "neon"), 1);
-        assert.equal(sinceBase("gemini-4-hydrogen", "hydrogen"), 1);
+        assert.equal(sinceBase("gemini-4-helium", "helium"), 1);
         assert.ok(localApp.router.coolingDown("gemini", "gemini-4-carbon") > 30000 * 1000);
 
-        // Second call goes straight to hydrogen: the resting models cost nothing.
+        // Second call goes straight to helium: the resting models cost nothing.
         const second = await fetch(base + "/v1/chat/completions", {
           method: "POST",
           headers: { authorization: "Bearer " + key, "content-type": "application/json" },
-          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "tier probe two" }] }),
+          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "Explain why tier probe two works." }] }),
         });
         assert.equal(second.status, 200);
-        assert.equal((await second.json()).ocean.upstream, "gemini-4-hydrogen");
+        assert.equal((await second.json()).ocean.upstream, "gemini-4-helium");
         assert.equal(sinceBase("gemini-4-carbon", "carbon"), 1);
         assert.equal(sinceBase("gemini-4-neon", "neon"), 1);
-        assert.equal(sinceBase("gemini-4-hydrogen", "hydrogen"), 2);
+        assert.equal(sinceBase("gemini-4-helium", "helium"), 2);
 
         // Streaming uses the same ranked plan.
         const streamed = await fetch(base + "/v1/chat/completions", {
           method: "POST",
           headers: { authorization: "Bearer " + key, "content-type": "application/json" },
-          body: JSON.stringify({ model: "ocean", stream: true, messages: [{ role: "user", content: "tier probe stream" }] }),
+          body: JSON.stringify({ model: "ocean", stream: true, messages: [{ role: "user", content: "Explain why tier probe stream works." }] }),
         });
         assert.equal(streamed.status, 200);
         const text = await streamed.text();
         assert.match(text, /gemini /);
         assert.equal(sinceBase("gemini-4-carbon", "carbon"), 1);
-        assert.equal(sinceBase("gemini-4-hydrogen", "hydrogen"), 3);
+        assert.equal(sinceBase("gemini-4-helium", "helium"), 3);
       } finally {
         geminiState.unavailable = previousUnavailable;
+        if (localServer) await new Promise((resolve) => localServer.close(resolve));
+        if (localApp) await localApp.close();
+        if (previousDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = previousDataDir;
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("a slow free-tier model is abandoned, rested and skipped, and a busy model is skipped too", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-attempt-budget-"));
+      const previousDataDir = process.env.DATA_DIR;
+      const previousHang = geminiState.hang;
+      const previousBusy = geminiState.busy;
+      let localApp;
+      let localServer;
+      try {
+        process.env.DATA_DIR = dir;
+        geminiState.hang = new Set(["gemini-4-hydrogen", "gemini-3.8-flash"]);
+        geminiState.busy = new Set(["gemini-4-carbon"]);
+        const config = loadConfig();
+        config._dir = dir;
+        config._file = path.join(dir, "config.json");
+        config.providers.relay.baseUrl = "http://127.0.0.1:9";
+        config.providers.relay.apiKeyEnc = null;
+        config.providers.relay.enabled = true;
+        config.providers.gemini.baseUrl = mockGemini.url + "/v1beta";
+        config.providers.gemini.apiKeyEnc = null;
+        config.providers.gemini.enabled = true;
+        for (const id of Object.keys(config.providers)) {
+          if (id !== "relay" && id !== "gemini") config.providers[id].enabled = false;
+        }
+        config._secrets = { gemini: "mock-gemini-key" };
+        config.cache = { enabled: false, ttlSeconds: 0, maxEntries: 1 };
+        config.fallbacks = [];
+        config.defaultModel = "ocean";
+        config.attemptTimeoutMs = 250;
+        localApp = await createApp(config);
+        localServer = http.createServer((req, res) => localApp.handle(req, res));
+        await new Promise((resolve) => localServer.listen(0, "127.0.0.1", resolve));
+        const key = fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim();
+        const base = "http://127.0.0.1:" + localServer.address().port;
+        const post = (body) => fetch(base + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const generatedFor = (model) => geminiState.calls.filter((call) => call.path.includes("models/" + model + ":")).length;
+
+        // A model that never answers is abandoned at the attempt budget and the next one answers.
+        const hydrogenBefore = generatedFor("gemini-4-hydrogen");
+        const first = await post({ model: "ocean-hydrogen", temperature: 0, messages: [{ role: "user", content: "Explain why the hang probe works." }] });
+        assert.equal(first.status, 200);
+        assert.equal((await first.json()).ocean.upstream, "gemini-4-helium");
+        assert.equal(generatedFor("gemini-4-hydrogen"), hydrogenBefore + 1);
+        assert.ok(localApp.router.coolingDown("gemini", "gemini-4-hydrogen") > 60 * 1000, "the timed-out model is rested");
+
+        // Streaming survives the same hang: the first model is aborted and the next one streams.
+        const flashBefore = generatedFor("gemini-3.8-flash");
+        const streamed = await post({ model: "ocean-flash", stream: true, messages: [{ role: "user", content: "Explain why the stream hang probe works." }] });
+        assert.equal(streamed.status, 200);
+        const streamedText = await streamed.text();
+        assert.match(streamedText, /gemini /);
+        assert.match(streamedText, /"upstream":"gemini-3\.5-flash-lite"/);
+        assert.equal(generatedFor("gemini-3.8-flash"), flashBefore + 1);
+        assert.ok(localApp.router.coolingDown("gemini", "gemini-3.8-flash") > 0, "the hung stream model is rested");
+
+        // A 503 "high demand" model is rested, and the next request skips it entirely.
+        const carbonBefore = generatedFor("gemini-4-carbon");
+        const busyOne = await post({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "Explain why the busy probe one works." }] });
+        assert.equal(busyOne.status, 200);
+        assert.equal((await busyOne.json()).ocean.upstream, "gemini-4-neon");
+        assert.equal(generatedFor("gemini-4-carbon"), carbonBefore + 1);
+        assert.ok(localApp.router.coolingDown("gemini", "gemini-4-carbon") > 30 * 1000);
+        const busyTwo = await post({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "Explain why the busy probe two works." }] });
+        assert.equal(busyTwo.status, 200);
+        assert.equal((await busyTwo.json()).ocean.upstream, "gemini-4-neon");
+        assert.equal(generatedFor("gemini-4-carbon"), carbonBefore + 1, "the resting model costs nothing on the next request");
+      } finally {
+        geminiState.hang = previousHang;
+        geminiState.busy = previousBusy;
+        if (localServer) await new Promise((resolve) => localServer.close(resolve));
+        if (localApp) await localApp.close();
+        if (previousDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = previousDataDir;
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("instant alias requests try a flash-lite model first while an explicit model id keeps its own", async () => {
+      const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ocean-fast-lane-"));
+      const previousDataDir = process.env.DATA_DIR;
+      let localApp;
+      let localServer;
+      try {
+        process.env.DATA_DIR = dir;
+        const config = loadConfig();
+        config._dir = dir;
+        config._file = path.join(dir, "config.json");
+        config.providers.relay.baseUrl = "http://127.0.0.1:9";
+        config.providers.relay.apiKeyEnc = null;
+        config.providers.relay.enabled = true;
+        config.providers.gemini.baseUrl = mockGemini.url + "/v1beta";
+        config.providers.gemini.apiKeyEnc = null;
+        config.providers.gemini.enabled = true;
+        for (const id of Object.keys(config.providers)) {
+          if (id !== "relay" && id !== "gemini") config.providers[id].enabled = false;
+        }
+        config._secrets = { gemini: "mock-gemini-key" };
+        config.cache = { enabled: false, ttlSeconds: 0, maxEntries: 1 };
+        config.fallbacks = [];
+        config.defaultModel = "ocean";
+        localApp = await createApp(config);
+        localServer = http.createServer((req, res) => localApp.handle(req, res));
+        await new Promise((resolve) => localServer.listen(0, "127.0.0.1", resolve));
+        const key = fs.readFileSync(path.join(dir, "ADMIN_KEY.txt"), "utf8").trim();
+        const base = "http://127.0.0.1:" + localServer.address().port;
+        const post = (body) => fetch(base + "/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+
+        const instant = await post({ model: "ocean", messages: [{ role: "user", content: "hi" }] });
+        assert.equal(instant.status, 200);
+        assert.equal(instant.headers.get("x-ocean-intellect"), "instant");
+        assert.equal((await instant.json()).ocean.upstream, "gemini-3.5-flash-lite");
+
+        const explicit = await post({ model: "gemini-4-carbon", messages: [{ role: "user", content: "hi" }] });
+        assert.equal(explicit.status, 200);
+        assert.equal((await explicit.json()).ocean.upstream, "gemini-4-carbon");
+
+        const standard = await post({ model: "ocean", messages: [{ role: "user", content: "Explain why the sky is blue." }] });
+        assert.equal(standard.status, 200);
+        assert.equal(standard.headers.get("x-ocean-intellect"), "standard");
+        assert.equal((await standard.json()).ocean.upstream, "gemini-4-carbon");
+      } finally {
         if (localServer) await new Promise((resolve) => localServer.close(resolve));
         if (localApp) await localApp.close();
         if (previousDataDir === undefined) delete process.env.DATA_DIR;
@@ -2856,7 +3017,7 @@ describe("OCEAN AI", () => {
         const response = await fetch("http://127.0.0.1:" + localServer.address().port + "/v1/chat/completions", {
           method: "POST",
           headers: { authorization: "Bearer " + key, "content-type": "application/json" },
-          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "fast route probe" }] }),
+          body: JSON.stringify({ model: "ocean", temperature: 0, messages: [{ role: "user", content: "Explain why the fast route probe works." }] }),
         });
         assert.equal(response.status, 200);
         const payload = await response.json();

@@ -30,6 +30,7 @@ import {
   HttpError,
   deepMerge,
   estimateTokens,
+  isAbortError,
   log,
   mimeFor,
   nowIso,
@@ -37,6 +38,7 @@ import {
   sendJson,
   sseComment,
   sseWrite,
+  timeoutSignal,
   uuid,
 } from "./util.mjs";
 import { openApiSpec } from "./openapi.mjs";
@@ -455,11 +457,24 @@ class App {
     for (const candidate of candidates) {
       const waits = candidate.providers.map((id) => this.router.coolingDown(id, candidate.model, now));
       const wait = waits.length ? Math.min(...waits) : 0;
-      if (wait === 0) ready.push(candidate);
+      const scores = candidate.providers.map((id) => this.router.score(id, candidate.model)).filter((score) => score != null);
+      const score = scores.length ? Math.max(...scores) : null;
+      if (wait === 0) ready.push({ candidate, score, order: ready.length });
       else resting.push({ candidate, wait });
     }
+    // The configured order is the priority order: a model that answered or
+    // has never been tried keeps its place, and only one with a failed record
+    // falls behind the healthy ones. Resting routes always go last.
+    const failed = (item) => item.score != null && item.score < 0;
+    ready.sort((a, b) => {
+      const fa = failed(a);
+      const fb = failed(b);
+      if (fa !== fb) return fa ? 1 : -1;
+      if (fa) return b.score - a.score || a.order - b.order;
+      return a.order - b.order;
+    });
     resting.sort((a, b) => a.wait - b.wait);
-    return [...ready, ...resting.map((item) => item.candidate)].slice(0, 8);
+    return [...ready.map((item) => item.candidate), ...resting.map((item) => item.candidate)].slice(0, 12);
   }
 
   async chatCompletions(ctx) {
@@ -531,7 +546,7 @@ class App {
     }
     this.checkAllowed(ctx.record, requested, resolved);
     this.checkQuota(ctx.record);
-    const plan = this.buildPlan(resolved, body);
+    let plan = this.buildPlan(resolved, body);
     if (!plan.length) {
       throw new HttpError(503, "No upstream provider is configured. Add a Gemini key or start the local relay.", {
         type: "service_unavailable",
@@ -549,6 +564,11 @@ class App {
     }
 
     const intellect = resolveIntellect({ body, alias: resolved.alias, messages: body.messages });
+    const attemptMs = attemptTimeoutFor(this.config, intellect.mode);
+    // A one-line greeting or quick fact is answered fastest by the flash-lite
+    // lanes. Alias requests on the instant lane try those first; an explicit
+    // model id keeps the order the caller asked for.
+    if (intellect.mode === "instant" && ALIASES[requested]) plan = preferFastPlan(plan);
     if (intellect.mode !== "instant") {
       body.messages = applyIntellect(body.messages, intellect.mode);
     }
@@ -610,9 +630,9 @@ class App {
         }
         if (!body.max_tokens || Number(body.max_tokens) > 900) body.max_tokens = 900;
         if (body.stream === true) {
-          await this.streamChat(ctx, { body, requested, plan: fallbackPlan, intellect: fallbackIntellect });
+          await this.streamChat(ctx, { body, requested, plan: fallbackPlan, intellect: fallbackIntellect, attemptMs });
         } else {
-          const fallback = await this.completeChat(ctx, { body, requested, plan: fallbackPlan });
+          const fallback = await this.completeChat(ctx, { body, requested, plan: fallbackPlan, attemptMs });
           this.recordAutoReward(ctx, {
             body, requested, text: extractText(fallback.response),
             latencyMs: fallback.latencyMs, mode: "standard", provider: fallback.provider, upstream: fallback.upstream,
@@ -635,9 +655,9 @@ class App {
     }
 
     if (body.stream === true) {
-      await this.streamChat(ctx, { body, requested, plan, intellect });
+      await this.streamChat(ctx, { body, requested, plan, intellect, attemptMs });
     } else {
-      const result = await this.completeChat(ctx, { body, requested, plan });
+      const result = await this.completeChat(ctx, { body, requested, plan, attemptMs });
       this.recordAutoReward(ctx, {
         body, requested, text: extractText(result.response),
         latencyMs: result.latencyMs, mode: intellect.mode, provider: result.provider, upstream: result.upstream,
@@ -662,10 +682,11 @@ class App {
     return Number.isFinite(temperature) && temperature <= ceiling;
   }
 
-  async completeChat(ctx, { body, requested, plan, record = true, allowCache = true }) {
+  async completeChat(ctx, { body, requested, plan, record = true, allowCache = true, attemptMs = 0 }) {
     // Every model call funnels through here, so the unbound layer lands on
     // Muse, music, the agent and generated documents too, not just chat.
     if (Array.isArray(body.messages)) body = { ...body, messages: withPersona(body.messages) };
+    const budgetMs = attemptMs > 0 ? attemptMs : attemptTimeoutFor(this.config);
     const cacheKey = this.cache.key(body, requested);
     const cacheable = this.isCacheable(ctx, body, allowCache) && !body.stream;
     if (cacheable) {
@@ -717,7 +738,7 @@ class App {
             body: stripInternal(body),
             model: candidate.model,
             alias: requested,
-            signal: ctx.abort.signal,
+            signal: timeoutSignal(ctx.abort.signal, budgetMs),
           });
           const attemptMs = Date.now() - attemptStarted;
           const response = {
@@ -958,7 +979,8 @@ class App {
     });
   }
 
-  async streamChat(ctx, { body, requested, plan, intellect = null }) {
+  async streamChat(ctx, { body, requested, plan, intellect = null, attemptMs = 0 }) {
+    const budgetMs = attemptMs > 0 ? attemptMs : attemptTimeoutFor(this.config, intellect?.mode);
     const id = "chatcmpl-" + uuid();
     const created = Math.floor(Date.now() / 1000);
     const started = Date.now();
@@ -1057,14 +1079,20 @@ class App {
 
         let iterator;
         const attemptStarted = Date.now();
+        // A model that has not started answering within its budget is aborted
+        // so the next one in the chain can try. The timer is cleared as soon
+        // as the first chunk arrives, so a long stream is never cut short.
+        const firstChunk = new AbortController();
+        const firstTimer = setTimeout(() => firstChunk.abort(), budgetMs);
         try {
           iterator = adapter.stream({
             body: stripInternal(body),
             model: candidate.model,
             alias: requested,
-            signal: ctx.abort.signal,
+            signal: AbortSignal.any([ctx.abort.signal, firstChunk.signal]),
           })[Symbol.asyncIterator]();
-          const first = await withTimeout(iterator.next(), 60000, "The upstream took too long to start answering.");
+          const first = await withTimeout(iterator.next(), budgetMs, "The upstream took too long to start answering.");
+          clearTimeout(firstTimer);
           if (first.done) throw new UpstreamError("The upstream returned an empty stream.", { status: 502, retryable: true, provider });
           this.router.record(provider, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: true });
           this.startSse(ctx.res, {
@@ -1127,6 +1155,16 @@ class App {
           }
           break;
         } catch (error) {
+          clearTimeout(firstTimer);
+          // The per-attempt abort surfaces as a bare AbortError; treat it as
+          // the timeout it is so the router rests that model and the loop
+          // moves on to the next candidate.
+          const failure = error instanceof UpstreamError || !isAbortError(error) || ctx.abort.signal.aborted
+            ? error
+            : new UpstreamError("The upstream took too long to start answering.", {
+              status: 504, code: "upstream_timeout", retryable: true, provider,
+            });
+          error = failure;
           this.router.record(provider, candidate.model, { latencyMs: Date.now() - attemptStarted, ok: false, error });
           if (connected) {
             sseWrite(ctx.res, {
@@ -4125,6 +4163,32 @@ function withAttempts(error, attempts) {
   wrapped.attempts = attempts;
   if (error?.retryAfterS) wrapped.retryAfterS = error.retryAfterS;
   return wrapped;
+}
+
+const ATTEMPT_TIMEOUTS = { instant: 15000, standard: 30000, deep: 60000, max: 60000 };
+const FAST_LANE = /(flash-lite|flash-preview)/i;
+
+// Instant-lane alias requests try a flash-lite model before the heavier Gemini
+// 4 tiers, which can sit for 15 seconds on a busy free tier. A relay or custom
+// brain candidate keeps its lead; only Gemini models are reordered.
+function preferFastPlan(plan) {
+  const isGeminiOnly = (candidate) => candidate.providers.every((id) => id === "gemini");
+  const fast = plan.filter((candidate) => FAST_LANE.test(candidate.model) && isGeminiOnly(candidate));
+  if (!fast.length || fast.length === plan.length) return plan;
+  const head = plan.filter((candidate) => !isGeminiOnly(candidate));
+  const rest = plan.filter((candidate) => isGeminiOnly(candidate) && !FAST_LANE.test(candidate.model));
+  return [...head, ...fast, ...rest];
+}
+
+// One slow or hanging free-tier model must not spend the whole request. Each
+// upstream attempt gets its own budget; when it runs out the next model in the
+// chain is tried. config.attemptTimeoutMs (or OCEAN_ATTEMPT_TIMEOUT_MS) wins.
+function attemptTimeoutFor(config, mode = "standard") {
+  const override = Number(config?.attemptTimeoutMs);
+  if (Number.isFinite(override) && override > 0) {
+    return Math.max(2000, Math.min(override, Number(config.requestTimeoutMs) || 180000));
+  }
+  return ATTEMPT_TIMEOUTS[mode] || ATTEMPT_TIMEOUTS.standard;
 }
 
 function withTimeout(promise, ms, message) {
