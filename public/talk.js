@@ -788,11 +788,15 @@
     var acc = "";
     var reasoning = "";
     var steps = [];
-    var imagePending = false;
+    var webLinks = [];
+      var imagePending = false;
     var imageError = null;
 
     function paintReply() {
-      say.innerHTML = mdRender(rebrand(acc));
+      var linksHtml = webLinks.length && window.OceanMarkdown && window.OceanMarkdown.renderLinks
+        ? window.OceanMarkdown.renderLinks(webLinks)
+        : "";
+      say.innerHTML = mdRender(rebrand(acc)) + linksHtml;
     }
     function paintThoughts(live) {
       updateThoughts(turn, {
@@ -895,6 +899,23 @@
                 paintReply();
                 paintThoughts(true);
               }
+            }
+            if (Array.isArray(delta.videos)) {
+              var addedVideo = false;
+              delta.videos.forEach(function (video) {
+                var videoUrl = video && video.video_url && video.video_url.url;
+                if (videoUrl && acc.indexOf(videoUrl) === -1) {
+                  acc += (acc ? "\n\n" : "") + "![video](" + videoUrl + ")";
+                  addedVideo = true;
+                }
+              });
+              if (addedVideo) {
+                paintReply();
+                paintThoughts(true);
+              }
+            }
+            if (ocean.web && Array.isArray(ocean.web.links) && ocean.web.links.length) {
+              webLinks = ocean.web.links;
             }
             if (delta.content) {
               acc += delta.content;

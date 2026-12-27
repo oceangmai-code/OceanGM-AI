@@ -24,6 +24,7 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
       { name: "Agent" },
       { name: "Account" },
       { name: "Rewards" },
+      { name: "Mail" },
       { name: "Billing" },
       { name: "Admin" },
     ],
@@ -543,6 +544,129 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
             content: { "application/json": { schema: { type: "object", properties: { query: { type: "string", example: "official Python tutorial" }, url: { type: "string", example: "https://example.org" }, limit: { type: "integer", minimum: 1, maximum: 20, default: 8 }, deep: { type: "boolean", default: false } } } } },
           },
           responses: { 200: { description: "A list of links with titles and URLs." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/device/capabilities": {
+        get: {
+          tags: ["Account"],
+          summary: "Phone privileges Ocean can use",
+          description: "Every privilege (camera, microphone, location, notifications, clipboard, contacts, Bluetooth and more) with its real browser API and the approved/denied/ask state for this key.",
+          operationId: "deviceCapabilities",
+          responses: { 200: { description: "The capability catalog with this key's grant state." } },
+        },
+      },
+      "/v1/device/grants": {
+        get: {
+          tags: ["Account"],
+          summary: "List approved and denied privileges for this key",
+          operationId: "deviceGrants",
+          responses: { 200: { description: "A map of capability id to approved or denied." } },
+        },
+        post: {
+          tags: ["Account"],
+          summary: "Approve or deny a privilege",
+          operationId: "deviceGrantSet",
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["capability"], properties: { capability: { type: "string", example: "camera" }, state: { type: "string", enum: ["approved", "denied", "ask"] } } } } } },
+          responses: { 200: { description: "The saved state and the updated grants." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+        delete: {
+          tags: ["Account"],
+          summary: "Reset every privilege for this key back to ask",
+          operationId: "deviceGrantRevokeAll",
+          responses: { 200: { description: "Empty grants." } },
+        },
+      },
+      "/v1/device/grants/approve-all": {
+        post: {
+          tags: ["Account"],
+          summary: "Approve every privilege, or a listed subset",
+          operationId: "deviceGrantApproveAll",
+          requestBody: { required: false, content: { "application/json": { schema: { type: "object", properties: { capabilities: { type: "array", items: { type: "string" } } } } } } },
+          responses: { 200: { description: "The updated grants." } },
+        },
+      },
+      "/v1/mail/status": {
+        get: {
+          tags: ["Mail"],
+          summary: "Mailbox connection status",
+          operationId: "mailStatus",
+          responses: { 200: { description: "Connected state, address and generated account count." } },
+        },
+      },
+      "/v1/mail/inbox": {
+        get: {
+          tags: ["Mail"],
+          summary: "Read the latest messages over IMAP",
+          operationId: "mailInbox",
+          parameters: [{ name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: 30, default: 10 } }],
+          responses: { 200: { description: "Messages with uid, from, to, subject, date and seen flag." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/mail/message": {
+        get: {
+          tags: ["Mail"],
+          summary: "Read one message in full",
+          operationId: "mailMessage",
+          parameters: [{ name: "uid", in: "query", required: true, schema: { type: "integer" } }],
+          responses: { 200: { description: "Headers and plain-text body." }, 404: { $ref: "#/components/responses/NotFound" } },
+        },
+      },
+      "/v1/mail/send": {
+        post: {
+          tags: ["Mail"],
+          summary: "Send an email over SMTP",
+          operationId: "mailSend",
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["to"], properties: { to: { type: "string", example: "friend@example.com" }, subject: { type: "string" }, text: { type: "string" } } } } } },
+          responses: { 200: { description: "Sent with the message id." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/v1/mail/aliases": {
+        get: {
+          tags: ["Mail"],
+          summary: "List generated real accounts",
+          operationId: "mailAliases",
+          responses: { 200: { description: "Generated identities with address, password and signature." } },
+        },
+        post: {
+          tags: ["Mail"],
+          summary: "Generate a real deliverable account",
+          description: "Mints a plus-address (local+label@domain, delivered straight to the main inbox on Google Workspace and Gmail) or a dot-style local part, with a fresh 18-character password, display name and signature.",
+          operationId: "mailAliasCreate",
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { label: { type: "string", example: "billing" }, purpose: { type: "string" }, display_name: { type: "string" }, domain: { type: "string", example: "oceangm.shop" }, style: { type: "string", enum: ["plus", "dot"], default: "plus" } } } } } },
+          responses: { 201: { description: "The new identity." } },
+        },
+      },
+      "/v1/mail/aliases/{id}": {
+        delete: {
+          tags: ["Mail"],
+          summary: "Remove a generated account",
+          operationId: "mailAliasDelete",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Deleted." }, 404: { $ref: "#/components/responses/NotFound" } },
+        },
+      },
+      "/admin/mail": {
+        get: {
+          tags: ["Admin"],
+          summary: "Read mail configuration, presets and generated accounts",
+          operationId: "adminMail",
+          responses: { 200: { description: "Account (password hidden), provider presets and aliases." } },
+        },
+        post: {
+          tags: ["Admin"],
+          summary: "Save the mailbox sign-in",
+          description: "Stores the address, app password (encrypted), IMAP and SMTP hosts. Presets: google, outlook, icloud, yahoo, custom.",
+          operationId: "adminMailSave",
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["address"], properties: { address: { type: "string" }, password: { type: "string" }, preset: { type: "string" }, displayName: { type: "string" }, imap: { type: "object" }, smtp: { type: "object" } } } } } },
+          responses: { 200: { description: "Saved." }, 400: { $ref: "#/components/responses/BadRequest" } },
+        },
+      },
+      "/admin/mail/test": {
+        post: {
+          tags: ["Admin"],
+          summary: "Test the saved mailbox sign-in over IMAP",
+          operationId: "adminMailTest",
+          responses: { 200: { description: "{ ok: true, messages } or { ok: false, error }." } },
         },
       },
       "/v1/knowledge": {

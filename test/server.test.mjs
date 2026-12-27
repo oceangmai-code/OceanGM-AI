@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -25,6 +26,8 @@ import { GeminiProvider, parseDuration } from "../src/providers/gemini.mjs";
 import { applyIntellect, cleanReply } from "../src/intellect.mjs";
 import { withPersona } from "../src/persona.mjs";
 import { detectImageRequest } from "../src/chat-images.mjs";
+import { detectVideoRequest } from "../src/chat-video.mjs";
+import { generateIdentity } from "../src/mail.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -38,6 +41,7 @@ let mockOpenAI;
 let mockGemini;
 let openAIState;
 let geminiState;
+let lateMemberKey;
 
 function json(res, status, body) {
   const payload = JSON.stringify(body);
@@ -513,7 +517,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.11.1");
+    assert.equal(health.payload.version, "1.12.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -3096,7 +3100,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261223a"));
+      assert.ok(html.includes("20261227a"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
@@ -3406,10 +3410,397 @@ describe("OCEAN AI", () => {
       assert.match(studioHtml, /class="ocean-pagenav"/);
       assert.match(await fetch(base + "/app.js").then((response) => response.text()), /delta\.images/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v29/);
+      assert.match(sw, /ocean-shell-v30/);
       assert.match(sw, /markdown\.js/);
     });
   });
 
-});
+  describe("Ocean 1.12: Aurora shell, chat video, live links, privileges and mail", () => {
+    test("detectVideoRequest understands clip asks and ignores code requests", () => {
+      const clip = detectVideoRequest("Make a video of a red ball bouncing, 16:9, 1080p");
+      assert.equal(clip.prompt, "a red ball bouncing");
+      assert.equal(clip.aspect, "16:9");
+      assert.equal(clip.resolution, "1080p");
+      assert.equal(detectVideoRequest("/video neon city drive at night").prompt, "neon city drive at night");
+      assert.equal(detectVideoRequest("animate a cat walking through grass").prompt, "a cat walking through grass");
+      assert.equal(detectVideoRequest("Create a video player in JavaScript"), null);
+      assert.equal(detectVideoRequest("Explain how to make a video of a dog"), null);
+      assert.equal(detectVideoRequest("Hello there"), null);
+    });
 
+    test("a chat clip renders a video and returns it in message.videos", async () => {
+      const previousPoll = app.config.media.chatVideoPollMs;
+      const previousWait = app.config.media.chatVideoWaitMs;
+      app.config.media.chatVideoPollMs = 30;
+      app.config.media.chatVideoWaitMs = 5000;
+      try {
+        const result = await call("/v1/chat/completions", {
+          method: "POST",
+          body: { model: "mock-pro", messages: [{ role: "user", content: "Make a video of a red ball bouncing, 16:9" }] },
+        });
+        assert.equal(result.response.status, 200);
+        assert.equal(result.response.headers.get("x-ocean-video"), "generated:1");
+        const message = result.payload.choices[0].message;
+        assert.ok(Array.isArray(message.videos));
+        assert.match(message.videos[0].video_url.url, /\/public\/media\/file_/);
+        assert.match(message.content, /!\[video\]\(.+public\/media\/file_/);
+        assert.equal(result.payload.ocean.video.status, "generated");
+        const bytes = Buffer.from(await fetch(message.videos[0].video_url.url).then((response) => response.arrayBuffer()));
+        assert.deepEqual(bytes, TEST_MP4);
+        const sent = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1).body.messages;
+        assert.match(String(sent[0].content), /AUTO VIDEO/);
+      } finally {
+        app.config.media.chatVideoPollMs = previousPoll;
+        app.config.media.chatVideoWaitMs = previousWait;
+      }
+    });
+
+    test("streamed chat clips arrive as delta.videos", async () => {
+      const previousPoll = app.config.media.chatVideoPollMs;
+      const previousWait = app.config.media.chatVideoWaitMs;
+      app.config.media.chatVideoPollMs = 30;
+      app.config.media.chatVideoWaitMs = 5000;
+      try {
+        const result = await call("/v1/chat/completions", {
+          method: "POST",
+          body: { model: "mock-pro", stream: true, messages: [{ role: "user", content: "/video a lighthouse in a storm" }] },
+        });
+        assert.equal(result.response.status, 200);
+        const chunks = result.text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+        const parsed = chunks.map((line) => JSON.parse(line.slice(6)));
+        const withVideo = parsed.find((chunk) => Array.isArray(chunk.choices?.[0]?.delta?.videos));
+        assert.ok(withVideo, "a stream chunk carries delta.videos");
+        assert.match(withVideo.choices[0].delta.videos[0].video_url.url, /\/public\/media\/file_/);
+        assert.ok(parsed.some((chunk) => chunk.ocean?.video?.status === "generating"));
+        assert.ok(parsed.some((chunk) => chunk.ocean?.video?.status === "generated"));
+      } finally {
+        app.config.media.chatVideoPollMs = previousPoll;
+        app.config.media.chatVideoWaitMs = previousWait;
+      }
+    });
+
+    test("video:false leaves chat without a clip", async () => {
+      const result = await call("/v1/chat/completions", {
+        method: "POST",
+        body: { model: "mock-pro", video: false, messages: [{ role: "user", content: "Make a video of a red ball bouncing" }] },
+      });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.payload.choices[0].message.videos, undefined);
+      assert.equal(result.response.headers.get("x-ocean-video"), null);
+    });
+
+    test("chat returns the live web results as blue links and headers", async () => {
+      let hits = 0;
+      const mock = await startMock((req, res) => {
+        hits += 1;
+        json(res, 200, {
+          web: {
+            results: [
+              { title: "Ocean Docs", url: "https://docs.example.org/ocean", description: "The Ocean reference." },
+              { title: "Ocean Blog", url: "https://blog.example.org/ocean", description: "Release notes." },
+            ],
+          },
+        });
+      });
+      clearWebCache();
+      const previous = { key: process.env.BRAVE_SEARCH_API_KEY, url: process.env.BRAVE_SEARCH_URL, config: app.config.web };
+      process.env.BRAVE_SEARCH_API_KEY = "test-brave-links";
+      process.env.BRAVE_SEARCH_URL = mock.url + "/search";
+      app.config.web = { auto: true, timeoutMs: 4000 };
+      try {
+        const result = await call("/v1/chat/completions", {
+          method: "POST",
+          body: { model: "mock-pro", web: true, messages: [{ role: "user", content: "Pull up Ocean website links " + Date.now() }] },
+        });
+        assert.equal(result.response.status, 200);
+        assert.equal(result.response.headers.get("x-ocean-links"), "2");
+        const links = result.payload.ocean.web.links;
+        assert.equal(links.length, 2);
+        assert.equal(links[0].url, "https://docs.example.org/ocean");
+        assert.equal(links[1].title, "Ocean Blog");
+        const sent = openAIState.calls.filter((entry) => entry.path === "/v1/chat/completions").at(-1).body.messages;
+        assert.ok(sent.some((message) => String(message.content).includes("LIVE LINKS")));
+
+        const streamed = await call("/v1/chat/completions", {
+          method: "POST",
+          body: { model: "mock-pro", stream: true, web: true, messages: [{ role: "user", content: "Pull up Ocean website links again " + Date.now() }] },
+        });
+        assert.equal(streamed.response.status, 200);
+        const chunks = streamed.text.split("\n\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"));
+        const parsed = chunks.map((line) => JSON.parse(line.slice(6)));
+        assert.ok(parsed.some((chunk) => Array.isArray(chunk.ocean?.web?.links) && chunk.ocean.web.links[0].url === "https://docs.example.org/ocean"));
+        assert.ok(hits >= 2);
+      } finally {
+        if (previous.key === undefined) delete process.env.BRAVE_SEARCH_API_KEY;
+        else process.env.BRAVE_SEARCH_API_KEY = previous.key;
+        if (previous.url === undefined) delete process.env.BRAVE_SEARCH_URL;
+        else process.env.BRAVE_SEARCH_URL = previous.url;
+        app.config.web = previous.config;
+        clearWebCache();
+        await new Promise((resolve) => mock.instance.close(resolve));
+      }
+    });
+
+    test("device privileges approve, deny and revoke per key", async () => {
+      const list = await call("/v1/device/capabilities");
+      assert.equal(list.response.status, 200);
+      assert.ok(list.payload.count >= 15);
+      const camera = list.payload.capabilities.find((item) => item.id === "camera");
+      assert.equal(camera.state, "ask");
+      assert.ok(camera.api);
+
+      const approved = await call("/v1/device/grants", { method: "POST", body: { capability: "camera", state: "approved" } });
+      assert.equal(approved.response.status, 200);
+      assert.equal(approved.payload.state, "approved");
+      const denied = await call("/v1/device/grants", { method: "POST", body: { capability: "location", state: "denied" } });
+      assert.equal(denied.payload.state, "denied");
+      const grants = await call("/v1/device/grants");
+      assert.equal(grants.payload.grants.camera, "approved");
+      assert.equal(grants.payload.grants.location, "denied");
+
+      const unknown = await call("/v1/device/grants", { method: "POST", body: { capability: "telepathy", state: "approved" } });
+      assert.equal(unknown.response.status, 400);
+
+      const member = await makeKey({ name: "device member", role: "member" });
+      lateMemberKey = member;
+      const memberGrants = await call("/v1/device/grants", { key: member });
+      assert.deepEqual(memberGrants.payload.grants, {});
+      const memberCaps = await call("/v1/device/capabilities", { key: member });
+      assert.equal(memberCaps.payload.capabilities.find((item) => item.id === "camera").state, "ask");
+
+      const approveAll = await call("/v1/device/grants/approve-all", { method: "POST", body: { capabilities: ["microphone", "share"] }, key: member });
+      assert.equal(approveAll.payload.grants.microphone, "approved");
+      assert.equal(approveAll.payload.grants.share, "approved");
+      const cleared = await call("/v1/device/grants", { method: "DELETE", key: member });
+      assert.deepEqual(cleared.payload.grants, {});
+      const adminAfter = await call("/v1/device/grants");
+      assert.equal(adminAfter.payload.grants.camera, "approved");
+    });
+
+    test("mail signs in over IMAP, reads, sends over SMTP and mints real accounts", async () => {
+      const received = [];
+      let failLogin = false;
+      const mailKey = lateMemberKey || adminKey;
+
+      const imapServer = net.createServer((socket) => {
+        socket.write("* OK mock IMAP ready\r\n");
+        let buffer = "";
+        socket.on("data", (chunk) => {
+          buffer += chunk.toString("utf8");
+          let index;
+          while ((index = buffer.indexOf("\r\n")) !== -1) {
+            const line = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            const tag = line.split(" ")[0];
+            if (/^A\d+ LOGIN /.test(line)) {
+              if (failLogin) socket.write(tag + " NO invalid credentials\r\n");
+              else socket.write(tag + " OK logged in\r\n");
+            } else if (/^A\d+ SELECT INBOX/i.test(line)) {
+              socket.write("* 2 EXISTS\r\n" + tag + " OK [READ-WRITE] selected\r\n");
+            } else if (/^A\d+ UID SEARCH ALL/i.test(line)) {
+              socket.write("* SEARCH 101 102\r\n" + tag + " OK search done\r\n");
+            } else if (/UID FETCH 102 \(FLAGS INTERNALDATE BODY\.PEEK\[HEADER\.FIELDS/i.test(line)) {
+              const headers = "From: Ada Lovelace <ada@example.com>\r\nTo: Ocean <oceangmai@oceangm.shop>\r\nSubject: =?utf-8?B?SGVsbG8gT2NlYW4=?=\r\nDate: Sun, 27 Dec 2026 09:00:00 +0000\r\n";
+              socket.write("* 1 FETCH (UID 102 FLAGS (\\Seen) INTERNALDATE \"27-Dec-2026 09:00:00 +0000\" BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {" + Buffer.byteLength(headers) + "}\r\n" + headers + ")\r\n" + tag + " OK fetched\r\n");
+            } else if (/UID FETCH 101 \(FLAGS INTERNALDATE BODY\.PEEK\[HEADER\.FIELDS/i.test(line)) {
+              const headers = "From: Grace Hopper <grace@example.com>\r\nTo: Ocean <oceangmai@oceangm.shop>\r\nSubject: Second message\r\nDate: Sun, 27 Dec 2026 08:00:00 +0000\r\n";
+              socket.write("* 1 FETCH (UID 101 FLAGS () INTERNALDATE \"27-Dec-2026 08:00:00 +0000\" BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {" + Buffer.byteLength(headers) + "}\r\n" + headers + ")\r\n" + tag + " OK fetched\r\n");
+            } else if (/UID FETCH 102 \(BODY\.PEEK\[\]/i.test(line)) {
+              const raw = "From: Ada Lovelace <ada@example.com>\r\nTo: Ocean <oceangmai@oceangm.shop>\r\nSubject: Hello Ocean\r\nDate: Sun, 27 Dec 2026 09:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe engine is ready.\r\n";
+              socket.write("* 1 FETCH (BODY[] {" + Buffer.byteLength(raw) + "}\r\n" + raw + ")\r\n" + tag + " OK fetched\r\n");
+            } else if (/^A\d+ LOGOUT/i.test(line)) {
+              socket.write("* BYE\r\n" + tag + " OK bye\r\n");
+            } else {
+              socket.write(tag + " OK\r\n");
+            }
+          }
+        });
+      });
+      await new Promise((resolve) => imapServer.listen(0, "127.0.0.1", resolve));
+      const imapPort = imapServer.address().port;
+
+      const smtpServer = net.createServer((socket) => {
+        socket.write("220 mock SMTP\r\n");
+        let buffer = "";
+        let inData = false;
+        let data = "";
+        let stage = "ehlo";
+        socket.on("data", (chunk) => {
+          buffer += chunk.toString("utf8");
+          while (true) {
+            if (inData) {
+              const end = buffer.indexOf("\r\n.\r\n");
+              if (end === -1) return;
+              data += buffer.slice(0, end);
+              buffer = buffer.slice(end + 5);
+              inData = false;
+              received.push(data);
+              socket.write("250 queued\r\n");
+              continue;
+            }
+            const index = buffer.indexOf("\r\n");
+            if (index === -1) return;
+            const line = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+            if (/^EHLO/i.test(line)) socket.write("250-mock\r\n250 AUTH LOGIN\r\n");
+            else if (/^AUTH LOGIN/i.test(line)) { stage = "user"; socket.write("334 VXNlcm5hbWU6\r\n"); }
+            else if (stage === "user") { stage = "pass"; socket.write("334 UGFzc3dvcmQ6\r\n"); }
+            else if (stage === "pass") {
+              stage = "ready";
+              const pass = Buffer.from(line, "base64").toString("utf8");
+              socket.write(pass === "app-pass" ? "235 auth ok\r\n" : "535 bad credentials\r\n");
+            } else if (/^MAIL FROM/i.test(line)) socket.write("250 ok\r\n");
+            else if (/^RCPT TO/i.test(line)) socket.write("250 ok\r\n");
+            else if (/^DATA/i.test(line)) { inData = true; data = ""; socket.write("354 go ahead\r\n"); }
+            else if (/^QUIT/i.test(line)) { socket.write("221 bye\r\n"); socket.end(); }
+            else socket.write("250 ok\r\n");
+          }
+        });
+      });
+      await new Promise((resolve) => smtpServer.listen(0, "127.0.0.1", resolve));
+      const smtpPort = smtpServer.address().port;
+
+      try {
+        const saved = await call("/admin/mail", {
+          method: "POST",
+          body: {
+            preset: "custom", address: "oceangmai@oceangm.shop", displayName: "Ocean AI", password: "app-pass",
+            imap: { host: "127.0.0.1", port: imapPort, secure: false },
+            smtp: { host: "127.0.0.1", port: smtpPort, secure: false },
+          },
+        });
+        assert.equal(saved.response.status, 200);
+        assert.equal(saved.payload.account.connected, true);
+        assert.equal(saved.payload.account.password, undefined);
+        assert.equal(saved.payload.account.passwordEnc, undefined);
+
+        const tested = await call("/admin/mail/test", { method: "POST", body: {} });
+        assert.equal(tested.response.status, 200);
+        assert.equal(tested.payload.ok, true);
+        assert.equal(tested.payload.messages, 2);
+
+        const inbox = await call("/v1/mail/inbox?limit=5", { key: mailKey });
+        assert.equal(inbox.response.status, 200);
+        assert.equal(inbox.payload.messages.length, 2);
+        assert.equal(inbox.payload.messages[0].uid, 102);
+        assert.equal(inbox.payload.messages[0].subject, "Hello Ocean");
+        assert.equal(inbox.payload.messages[0].from.address, "ada@example.com");
+        assert.equal(inbox.payload.messages[1].subject, "Second message");
+
+        const message = await call("/v1/mail/message?uid=102", { key: mailKey });
+        assert.equal(message.response.status, 200);
+        assert.match(message.payload.body, /The engine is ready/);
+
+        const sent = await call("/v1/mail/send", { key: mailKey, method: "POST", body: { to: "friend@example.com", subject: "From Ocean", text: "Hello there.\n.leading dot" } });
+        assert.equal(sent.response.status, 200);
+        assert.equal(sent.payload.ok, true);
+        assert.equal(received.length, 1);
+        assert.match(received[0], /Subject: From Ocean/);
+        assert.match(received[0], /Hello there\./);
+        assert.match(received[0], /\.\.leading dot/);
+
+        const created = await call("/v1/mail/aliases", { key: mailKey, method: "POST", body: { label: "Billing", purpose: "Invoices", display_name: "Ocean Billing" } });
+        assert.equal(created.response.status, 201);
+        const alias = created.payload.alias;
+        assert.equal(alias.address, "oceangmai+billing@oceangm.shop");
+        assert.equal(alias.deliverable, true);
+        assert.equal(alias.password.length, 18);
+        assert.equal(alias.display_name, "Ocean Billing");
+        const listed = await call("/v1/mail/aliases", { key: mailKey });
+        assert.ok(listed.payload.aliases.some((item) => item.id === alias.id));
+        const removed = await call("/v1/mail/aliases/" + alias.id, { method: "DELETE", key: mailKey });
+        assert.equal(removed.response.status, 200);
+        assert.equal((await call("/v1/mail/aliases/" + alias.id, { method: "DELETE", key: mailKey })).response.status, 404);
+
+        const dotStyle = generateIdentity({ baseAddress: "oceangmai@oceangm.shop", label: "Support Desk", style: "dot" });
+        assert.match(dotStyle.address, /^support\.desk\.[0-9a-f]{4}@oceangm\.shop$/);
+
+        failLogin = true;
+        const failed = await call("/admin/mail/test", { method: "POST", body: {} });
+        assert.equal(failed.response.status, 200);
+        assert.equal(failed.payload.ok, false);
+        failLogin = false;
+
+        const cleared = await call("/admin/mail", { method: "POST", body: { address: "oceangmai@oceangm.shop", password: "", imap: { host: "127.0.0.1", port: imapPort, secure: false }, smtp: { host: "127.0.0.1", port: smtpPort, secure: false } } });
+        assert.equal(cleared.response.status, 200);
+        assert.equal(cleared.payload.account.connected, true);
+      } finally {
+        await new Promise((resolve) => imapServer.close(resolve));
+        await new Promise((resolve) => smtpServer.close(resolve));
+      }
+    });
+
+    test("mail routes and the mail page are wired up", async () => {
+      const page = await call("/mail", { key: null });
+      assert.equal(page.response.status, 200);
+      assert.match(page.text, /Ocean Mail/);
+      assert.match(page.text, /\/mail\.js\?v=/);
+      assert.match(page.text, /Real account generator/);
+      assert.match(page.text, /\/shell\.js\?v=/);
+      const script = await call("/mail.js", { key: null });
+      assert.match(script.text, /\/v1\/mail\/inbox/);
+      assert.match(script.text, /\/v1\/mail\/aliases/);
+      assert.match(script.text, /\/admin\/mail\/test/);
+      const caps = await call("/v1/capabilities");
+      assert.equal(caps.payload.chat_videos.enabled, true);
+      assert.equal(caps.payload.chat_videos.streaming_field, "delta.videos");
+      assert.equal(caps.payload.web_links.field, "ocean.web.links");
+      assert.equal(caps.payload.device_privileges.enabled, true);
+      assert.equal(caps.payload.mail.enabled, true);
+      const v2caps = await call("/v2/capabilities");
+      assert.equal(v2caps.payload.chat_videos.enabled, true);
+      const v2device = await call("/v2/device/capabilities", { key: lateMemberKey });
+      assert.equal(v2device.response.status, 200);
+      const v2mail = await call("/v2/mail/status", { key: lateMemberKey });
+      assert.equal(v2mail.response.status, 200);
+    });
+
+    test("every page carries the aurora shell, video players and blue sources", async () => {
+      const base = "http://127.0.0.1:" + app._port;
+      for (const [pagePath] of [["/"], ["/talk"], ["/muse"], ["/studio"], ["/mail"], ["/pricing"]]) {
+        const html = await fetch(base + pagePath).then((response) => response.text());
+        assert.match(html, /\/shell\.css\?v=20261227a/, pagePath + " loads shell.css");
+        assert.match(html, /\/shell\.js\?v=20261227a/, pagePath + " loads shell.js");
+        assert.match(html, /20261227a/, pagePath + " uses the new asset stamp");
+      }
+      const shellCss = await fetch(base + "/shell.css").then((response) => response.text());
+      assert.match(shellCss, /@view-transition\s*\{\s*navigation:\s*auto/);
+      assert.match(shellCss, /\.shell-aurora/);
+      assert.match(shellCss, /\.shell-dock/);
+      assert.match(shellCss, /\.shell-priv/);
+      assert.match(shellCss, /\.ocean-sources/);
+      assert.match(shellCss, /\.ocean-video/);
+      const shellJs = await fetch(base + "/shell.js").then((response) => response.text());
+      assert.match(shellJs, /OceanShell/);
+      assert.match(shellJs, /openPrivileges/);
+      assert.match(shellJs, /\/v1\/device\/grants/);
+      assert.match(shellJs, /getUserMedia/);
+      assert.match(shellJs, /Notification\.requestPermission/);
+      const appJs = await fetch(base + "/app.js").then((response) => response.text());
+      assert.match(appJs, /delta\.videos/);
+      assert.match(appJs, /event\.meta\?\.web\?\.links/);
+      assert.match(appJs, /OceanShell\?\.openPrivileges/);
+      const talk = await fetch(base + "/talk.js").then((response) => response.text());
+      assert.match(talk, /delta\.videos/);
+      assert.match(talk, /renderLinks/);
+      const markdown = await fetch(base + "/markdown.js").then((response) => response.text());
+      const sandbox = { window: {} };
+      vm.runInNewContext(markdown, sandbox);
+      const rendered = sandbox.window.OceanMarkdown.render("![video](https://example.com/clip.mp4)\n\n[See docs](https://docs.python.org)");
+      assert.match(rendered, /<video controls playsinline preload="metadata" src="https:\/\/example\.com\/clip\.mp4"><\/video>/);
+      assert.match(rendered, /ocean-link/);
+      const links = sandbox.window.OceanMarkdown.renderLinks([{ title: "Ocean Docs", url: "https://docs.example.org", snippet: "x" }]);
+      assert.match(links, /class="ocean-sources"/);
+      assert.match(links, /href="https:\/\/docs\.example\.org"/);
+      const sw = await fetch(base + "/sw.js").then((response) => response.text());
+      assert.match(sw, /ocean-shell-v30/);
+      assert.match(sw, /shell\.js/);
+      assert.match(sw, /mail\.js/);
+      const studio = await fetch(base + "/studio").then((response) => response.text());
+      assert.match(studio, /href="\/mail"/);
+      const index = await fetch(base + "/").then((response) => response.text());
+      assert.match(index, /href="\/mail"/);
+    });
+  });
+
+});

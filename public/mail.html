@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F3F5F9">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050608">
+  <meta name="description" content="Ocean Mail — sign in to your real mailbox, read and send mail, and generate real deliverable accounts.">
+  <meta name="author" content="a.p (Ash)">
+  <link rel="canonical" href="https://oceangm.shop/mail">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Ocean Mail">
+  <title>Mail · OCEAN AI</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script src="/theme.js?v=20261227a"></script>
+  <script src="/markdown.js?v=20261227a"></script>
+  <link rel="stylesheet" href="/styles.css?v=20261227a">
+  <link rel="stylesheet" href="/ocean.css?v=20261227a">
+  <link rel="stylesheet" href="/shell.css?v=20261227a">
+  <link rel="stylesheet" href="/mail.css?v=20261227a">
+  <script src="/shell.js?v=20261227a" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#mail-main">Skip to content</a>
+  <header class="mail-top">
+    <a class="brand" href="/" aria-label="OCEAN AI console">
+      <span class="brand-mark">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="3" y="3" width="42" height="42" rx="12" fill="currentColor"/><path d="M9.5 30c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M9.5 21.5c4.2-5.6 8.3-5.6 12.5 0s8.3 5.6 12.5 0" fill="none" stroke="#fff" stroke-opacity=".62" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </span>
+      <span class="brand-word">OCEAN <em>AI</em></span>
+      <span class="brand-tag">mail</span>
+    </a>
+    <div class="mail-top-right">
+      <span class="mail-status off" id="mail-status"><span class="dot"></span><span id="mail-status-text">Not connected</span></span>
+      <button class="icon-btn theme-btn" type="button" data-theme-toggle aria-label="Switch theme" title="Switch theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.3 4.3l1.4 1.4M18.3 18.3l1.4 1.4M2.5 12h2M19.5 12h2M4.3 19.7l1.4-1.4M18.3 5.7l1.4-1.4"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.2A8.5 8.5 0 0 1 9.8 4a8.5 8.5 0 1 0 10.2 10.2z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="mail-shell" id="mail-main">
+    <section class="mail-hero">
+      <p class="eyebrow">Ocean Mail</p>
+      <h1>Your inbox, inside Ocean.</h1>
+      <p>Sign in to a real mailbox over IMAP and send over SMTP — Google Workspace, Outlook, iCloud, Yahoo or any host. Then mint real, deliverable accounts on your own domain.</p>
+    </section>
+
+    <div id="mail-gate" class="mail-card" hidden>
+      <h2>Connect your Ocean key first</h2>
+      <p class="hint">Mail settings are admin-only. Paste your Ocean owner key (it stays in this browser).</p>
+      <div class="mail-field">
+        <label for="mail-gate-key">Ocean API key</label>
+        <input id="mail-gate-key" type="password" placeholder="fr_live_… or ocn_live_…" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="mail-actions"><button type="button" class="mail-btn primary" id="mail-gate-save">Save key</button></div>
+      <p class="form-error" id="mail-gate-error" role="alert"></p>
+    </div>
+
+    <div class="mail-grid" id="mail-content">
+      <section class="mail-card" aria-labelledby="mail-signin-title">
+        <h2 id="mail-signin-title">Sign in to your email</h2>
+        <p class="hint" id="mail-preset-note">Pick your provider. Google and iCloud need an app password, not your normal login.</p>
+        <div class="mail-field">
+          <label for="mail-preset">Provider</label>
+          <select id="mail-preset">
+            <option value="google">Google Workspace / Gmail</option>
+            <option value="outlook">Outlook / Microsoft 365</option>
+            <option value="icloud">iCloud Mail</option>
+            <option value="yahoo">Yahoo Mail</option>
+            <option value="custom">Custom IMAP / SMTP</option>
+          </select>
+        </div>
+        <div class="mail-field">
+          <label for="mail-address">Email address</label>
+          <input id="mail-address" type="email" placeholder="OceanGMAI@oceangm.shop" autocomplete="username" spellcheck="false">
+        </div>
+        <div class="mail-field">
+          <label for="mail-name">Display name</label>
+          <input id="mail-name" type="text" placeholder="Ocean AI" autocomplete="name">
+        </div>
+        <div class="mail-field">
+          <label for="mail-password">App password</label>
+          <input id="mail-password" type="password" placeholder="16-character app password" autocomplete="current-password" spellcheck="false">
+        </div>
+        <div class="mail-row">
+          <div class="mail-field"><label for="mail-imap-host">IMAP host</label><input id="mail-imap-host" type="text" placeholder="imap.gmail.com" spellcheck="false"></div>
+          <div class="mail-field"><label for="mail-imap-port">Port</label><input id="mail-imap-port" type="number" value="993" inputmode="numeric"></div>
+        </div>
+        <div class="mail-row">
+          <div class="mail-field"><label for="mail-smtp-host">SMTP host</label><input id="mail-smtp-host" type="text" placeholder="smtp.gmail.com" spellcheck="false"></div>
+          <div class="mail-field"><label for="mail-smtp-port">Port</label><input id="mail-smtp-port" type="number" value="465" inputmode="numeric"></div>
+        </div>
+        <div class="mail-actions">
+          <button type="button" class="mail-btn primary" id="mail-save-btn">Save &amp; sign in</button>
+          <button type="button" class="mail-btn" id="mail-test-btn">Test connection</button>
+        </div>
+        <p class="form-error" id="mail-form-error" role="alert"></p>
+      </section>
+
+      <div class="mail-col">
+        <section class="mail-card" aria-labelledby="mail-inbox-title">
+          <div class="mail-card-head">
+            <div><h2 id="mail-inbox-title">Inbox</h2><p class="hint">Latest messages, live from your IMAP server.</p></div>
+            <button type="button" class="mail-btn mail-copy" id="mail-refresh">Refresh</button>
+          </div>
+          <div class="mail-list" id="mail-list"><p class="hint">Sign in, then refresh to pull your inbox.</p></div>
+          <div class="mail-reader" id="mail-reader" hidden></div>
+        </section>
+
+        <section class="mail-card" aria-labelledby="mail-compose-title" style="margin-top:18px">
+          <h2 id="mail-compose-title">Compose</h2>
+          <div class="mail-field"><label for="mail-to">To</label><input id="mail-to" type="text" placeholder="name@example.com" autocomplete="off" spellcheck="false"></div>
+          <div class="mail-field"><label for="mail-subject">Subject</label><input id="mail-subject" type="text" placeholder="Hello from Ocean" autocomplete="off"></div>
+          <div class="mail-field"><label for="mail-body">Message</label><textarea id="mail-body" placeholder="Write it here…"></textarea></div>
+          <div class="mail-actions">
+            <button type="button" class="mail-btn primary" id="mail-send-btn">Send</button>
+            <button type="button" class="mail-btn" id="mail-draft-btn">Ask Ocean to draft it</button>
+          </div>
+          <p class="form-error" id="mail-send-status" role="status"></p>
+        </section>
+      </div>
+    </div>
+
+    <section class="mail-card" id="mail-gen" aria-labelledby="mail-gen-title" style="margin-top:18px">
+      <div class="mail-card-head">
+        <div>
+          <h2 id="mail-gen-title">Real account generator</h2>
+          <p class="hint">Mints a working address on your own domain with a fresh password, display name and signature. On Google Workspace and Gmail every <code>+tag</code> lands straight in your main inbox, so the account is live the second it is created.</p>
+        </div>
+      </div>
+      <div class="mail-row">
+        <div class="mail-field"><label for="gen-label">What is it for?</label><input id="gen-label" type="text" placeholder="billing, support, launches…" autocomplete="off"></div>
+        <div class="mail-field"><label for="gen-style">Style</label><select id="gen-style"><option value="plus">+tag (instant, same inbox)</option><option value="dot">first.last (own local part)</option></select></div>
+      </div>
+      <div class="mail-row">
+        <div class="mail-field"><label for="gen-domain">Domain</label><input id="gen-domain" type="text" placeholder="oceangm.shop" spellcheck="false"></div>
+        <div class="mail-field"><label for="gen-name">Display name</label><input id="gen-name" type="text" placeholder="Ocean Billing" autocomplete="off"></div>
+      </div>
+      <div class="mail-actions">
+        <button type="button" class="mail-btn primary" id="gen-btn">Generate account</button>
+      </div>
+      <div id="gen-result"></div>
+      <div id="gen-list"></div>
+    </section>
+  </main>
+
+  <div class="mail-toast" id="mail-toast" role="status"></div>
+  <script type="module" src="/mail.js?v=20261227a"></script>
+</body>
+</html>

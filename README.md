@@ -1,5 +1,13 @@
 # OCEAN AI
 
+**v1.12 — Aurora interface, video in every chat, live blue links, phone privileges and Ocean Mail.**
+- **Aurora shell on every page.** `public/shell.css` + `public/shell.js` add a living aurora ribbon, frosted glass chrome, a floating glass dock and **View Transitions** between pages (`@view-transition { navigation: auto; }` plus a warp fallback). Console, Talk, Muse, Studio, Mail, Pricing and Install all share it, with safe-area, reduced-motion and reduced-transparency support.
+- **Video in any chat.** Ask for a clip (`"Make a video of a red ball bouncing, 16:9, 1080p"` or `/video ...`) and chat returns `delta.videos` / `choices[0].message.videos` plus an inline `![video](url)` player. Muse does the same. `"video": false` skips it.
+- **Blue links from the web.** Every chat answer that searched the web now returns its sources as `ocean.web.links` (`x-ocean-links` header), rendered as blue source pills under the reply in the console and Talk, and stated in the prompt as `LIVE LINKS`.
+- **Phone privileges you approve or deny.** 18 real capabilities (camera, microphone, location, notifications, clipboard, photos, share, contacts, calendar, phone/SMS/Maps, speech, haptics, wake lock, motion, Bluetooth, USB, install) with `GET/POST/DELETE /v1/device/*` persisted per key. The shield in the dock opens the approvals sheet; Approve fires the real browser prompt.
+- **Ocean Mail at `/mail`.** Sign in to a real mailbox (Google Workspace/Gmail app password, Outlook, iCloud, Yahoo or custom) over pure-Node IMAP + SMTP with STARTTLS, read the inbox, send mail, ask Ocean to draft, and mint **real deliverable accounts** (`name+label@domain` or dot-style) with password, display name and signature. Endpoints: `/admin/mail*`, `/v1/mail/*` (all under `/v2` too).
+- **Trials.** `npm run trials` runs the test suite, the live smoke suite and the intellect benchmark in one go. 155/155 tests pass.
+
 **v1.11 — images in every chat, thought process, blue links and the /v2 runway.**
 - **Images inside chat.** Ask for a picture in plain words in Playground, Talk, Muse or Studio (`"Generate an image of a lighthouse at sunset, 16:9"`). The server generates it alongside the answer and returns it as `delta.images` when streaming or `choices[0].message.images` plus a markdown image when not. `"image": false` skips it, and `"image": {"prompt": "...", "aspect": "16:9", "size": "8k"}` forces one.
 - **Thought process.** Gemini thinking and deep/max planner steps stream as `reasoning_content` and `ocean.intellect.step`, and every chat surface shows them in a collapsible **Thought process** panel.

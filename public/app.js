@@ -1139,7 +1139,7 @@ function renderMessages() {
     const reasoningText = String(message.reasoning || "").trim();
     const waitingForFirstToken = Boolean(message.streaming && !String(message.content || "").trim() && !reasoningText && !reasoningSteps.length);
     const imagePending = Boolean(message.imagePending);
-    const hasThoughts = Boolean(reasoningText || reasoningSteps.length || waitingForFirstToken || imagePending || message.imageError);
+    const hasThoughts = Boolean(reasoningText || reasoningSteps.length || waitingForFirstToken || imagePending || message.imageError || message.videoPending);
     let thoughtHtml = "";
     if (hasThoughts) {
       const stepHtml = reasoningSteps.length
@@ -1162,12 +1162,15 @@ function renderMessages() {
       const imageHtml = imagePending
         ? '<div class="thought-pending"><span class="thinking-dot"></span><span>Generating image…</span></div>'
         : (message.imageError ? '<div class="thought-pending">Image: ' + escapeHtml(message.imageError) + '</div>' : '');
+      const videoHtml = message.videoPending
+        ? '<div class="thought-pending"><span class="thinking-dot"></span><span>Rendering video…</span></div>'
+        : (message.videoMeta?.status === "failed" ? '<div class="thought-pending">Video: ' + escapeHtml(message.videoMeta.error || "render failed") + '</div>' : '');
       const summaryRight = message.streaming
         ? '<span class="thoughts-live">Live</span>'
         : (reasoningSteps.length ? '<span class="tiny muted">' + reasoningSteps.length + ' step' + (reasoningSteps.length === 1 ? '' : 's') + '</span>' : '');
       thoughtHtml = '<details class="thoughts"' + ((message.streaming || hasThoughts) ? ' open' : '') + '>' +
         '<summary><span>Thought process</span>' + summaryRight + '</summary>' +
-        '<div class="thoughts-body">' + stepHtml + reasonHtml + pendingHtml + imageHtml + '</div>' +
+        '<div class="thoughts-body">' + stepHtml + reasonHtml + pendingHtml + imageHtml + videoHtml + '</div>' +
         '</details>';
     }
     const meta = [];
@@ -1199,6 +1202,7 @@ function renderMessages() {
     return `<div class="msg ${mine ? "msg-user" : "msg-assistant"}" data-index="${index}">
       ${thoughtHtml}
       <div class="msg-bubble">${attachments}${content}</div>
+      ${!mine && message.webLinks?.length && window.OceanMarkdown?.renderLinks ? window.OceanMarkdown.renderLinks(message.webLinks) : ""}
       ${tools}
       ${copyButton}
       ${feedback}
@@ -1351,6 +1355,12 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
           assistant.content += (assistant.content ? "\n\n" : "") + "![Generated image](" + event.url + ")";
         }
         renderMessages();
+      } else if (event.type === "video") {
+        assistant.videoPending = false;
+        if (!assistant.content.includes(event.url)) {
+          assistant.content += (assistant.content ? "\n\n" : "") + "![video](" + event.url + ")";
+        }
+        renderMessages();
       } else if (event.type === "meta") {
         assistant.meta = assistant.meta || {};
         if (event.meta?.intellect) {
@@ -1373,12 +1383,22 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
           assistant.imagePending = false;
           renderMessages();
         }
-        if (event.meta && !event.meta.intellect && !event.meta.image && !event.meta.image_error) assistant.meta = event.meta;
+        if (event.meta?.video) {
+          assistant.videoMeta = { ...(assistant.videoMeta || {}), ...event.meta.video };
+          assistant.videoPending = event.meta.video.status === "generating" || event.meta.video.status === "processing";
+          renderMessages();
+        }
+        if (event.meta?.web?.links?.length) {
+          assistant.webLinks = event.meta.web.links;
+          renderMessages();
+        }
+        if (event.meta && !event.meta.intellect && !event.meta.image && !event.meta.image_error && !event.meta.video && !event.meta.web) assistant.meta = event.meta;
       }
     });
 
     assistant.streaming = false;
     assistant.imagePending = false;
+    assistant.videoPending = false;
     assistant.requestId = state.currentRequestId;
     assistant.tool_calls = Array.from(toolCalls.values()).filter((call) => call.function.name);
     assistant.usage = usage;
@@ -1489,6 +1509,12 @@ async function streamChat(body, onEvent) {
         if (Array.isArray(delta.images)) {
           for (const image of delta.images) {
             if (image.image_url?.url) onEvent({ type: "image", url: image.image_url.url });
+          }
+        }
+        if (Array.isArray(delta.videos)) {
+          for (const video of delta.videos) {
+            const videoUrl = video?.video_url?.url || video?.url;
+            if (videoUrl) onEvent({ type: "video", url: videoUrl });
           }
         }
       }
@@ -2825,6 +2851,7 @@ function commandCatalog() {
     ["/talk", "Talk", "Voice conversation", "a[href='/talk']"],
     ["/muse", "Muse", "Phone agent", "a[href='/muse']"],
     ["/studio", "Studio", "Music, web and code", "a[href='/studio']"],
+    ["/mail", "Mail", "Sign in to email and generate real accounts", "#rail-nav a[href='/mail'] svg"],
     ["/pricing", "Plans & pricing", "Free, Plus and Pro", "#rail-nav a[href='/pricing']"],
     ["/install.html", "Install app", "Add Ocean to your device", "a[href='/install.html']"],
   ];
@@ -2837,6 +2864,13 @@ function commandCatalog() {
       run: () => { window.location.href = href; },
     });
   }
+  items.push({
+    group: "Actions",
+    label: "Phone privileges",
+    hint: "Approve or deny camera, mic, location, contacts…",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.4-2.9 8.4-7 10-4.1-1.6-7-5.6-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+    run: () => window.OceanShell?.openPrivileges(),
+  });
   items.push({
     group: "Actions",
     label: "Choose your device",

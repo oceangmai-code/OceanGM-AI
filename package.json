@@ -1,6 +1,6 @@
 {
   "name": "ocean-api",
-  "version": "1.11.1",
+  "version": "1.12.0",
   "private": true,
   "type": "module",
   "description": "OCEAN AI - a private, OpenAI-compatible AI endpoint for chat, voice, images, video, files, music composition, live web and a code-running agent. Built and owned by a.p (Ash) at oceangm.shop.",
@@ -16,7 +16,8 @@
     "smoke": "node scripts/smoke.mjs",
     "eval": "node scripts/eval.mjs",
     "share": "node scripts/share.mjs",
-    "domain": "node scripts/domain.mjs"
+    "domain": "node scripts/domain.mjs",
+    "trials": "node scripts/trials.mjs"
   },
   "keywords": [
     "api",

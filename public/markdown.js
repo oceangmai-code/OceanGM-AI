@@ -36,6 +36,18 @@
       "</figure>";
   }
 
+  function videoFigure(url, label) {
+    var isAudio = /^(audio)$/i.test(label || "");
+    var tag = isAudio
+      ? '<audio controls preload="metadata" src="' + url + '"></audio>'
+      : '<video controls playsinline preload="metadata" src="' + url + '"></video>';
+    return '<figure class="ocean-video' + (isAudio ? " ocean-audio" : "") + '">' +
+      '<div class="ocean-video-frame">' + tag + "</div>" +
+      '<figcaption><a class="ocean-link ocean-video-caption" href="' + url + '" target="_blank" rel="noopener noreferrer">' +
+      (isAudio ? "Open audio ↗" : "Open video ↗") + "</a></figcaption>" +
+      "</figure>";
+  }
+
   function render(source) {
     var text = String(source == null ? "" : source).replace(/\r\n/g, "\n");
     if (!text.trim()) return "";
@@ -58,7 +70,14 @@
       return "\u0000I" + (inlineBlocks.length - 1) + "\u0000";
     });
 
-    // Markdown images first so their URLs are not also turned into links.
+    // Inline video and audio players: ![video](https://.../clip.mp4)
+    text = text.replace(/!\[(video|audio)\]\(([^)\s]+)\)/gi, function (match, label, url) {
+      if (!isSafeUrl(url, false)) return match;
+      media.push(videoFigure(url, label));
+      return "\u0000M" + (media.length - 1) + "\u0000";
+    });
+
+    // Markdown images next so their URLs are not also turned into links.
     text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, function (match, alt, url) {
       if (!isSafeUrl(url, true)) return match;
       media.push(figure(url, alt));
@@ -157,9 +176,21 @@
     element.innerHTML = render(text);
   }
 
+  function renderLinks(links) {
+    var list = Array.isArray(links) ? links : [];
+    if (!list.length) return "";
+    return '<div class="ocean-sources" role="group" aria-label="Live web links"><span class="ocean-sources-label">From the web</span>' +
+      list.map(function (item) {
+        var url = isSafeUrl(item && item.url, false) ? item.url : "#";
+        var title = escapeHtml(item && (item.title || item.url) || "source");
+        return '<a class="ocean-link ocean-source" href="' + url + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(item && item.snippet || "") + '">' + title + " ↗</a>";
+      }).join("") + "</div>";
+  }
+
   window.OceanMarkdown = {
     escapeHtml: escapeHtml,
     render: render,
     renderInto: renderInto,
+    renderLinks: renderLinks,
   };
 })();

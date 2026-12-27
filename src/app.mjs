@@ -54,6 +54,9 @@ import { MUSIC_SYSTEM, buildScale, composeMusic, compositionToMidi, diatonicChor
 import { WEB_SYSTEM, autoWebLookup, fetchWebPage, needsWebLookup, webEvidence, webLinks, webResearch, webSearch } from "./web.mjs";
 import { KNOWLEDGE_VERSION, knowledgeBlock, knowledgeStats, searchKnowledge } from "./knowledge.mjs";
 import { detectImageRequest, imageMarkdown } from "./chat-images.mjs";
+import { detectVideoRequest, videoMarkdown } from "./chat-video.mjs";
+import { CAPABILITIES, GrantStore, capability, publicCapabilities } from "./device.mjs";
+import { MAIL_PRESETS, MailStore, generateIdentity, imapInbox, imapMessage, imapTest, smtpSend } from "./mail.mjs";
 import { agentFilePath, deleteWorkspaceFile, runAgent, workspaceFiles } from "./agent.mjs";
 import { deliberate } from "./deliberate.mjs";
 import {
@@ -133,6 +136,8 @@ class App {
     this.rewards = new RewardStore(this.config._dir);
     this.router = new RouteLearner(this.config._dir);
     this.waitlist = new WaitlistStore(path.join(this.config._dir, "waitlist.ndjson"));
+    this.grants = new GrantStore(path.join(this.config._dir, "device-grants.json"));
+    this.mail = new MailStore(this.config._dir);
     this.musicEngineStatus = { last_engine: null, last_fallback_reason: null, last_fallback_at: null, last_success_at: null };
     this.routes = this.buildRoutes();
   }
@@ -145,6 +150,8 @@ class App {
     await this.rewards.init();
     await this.router.init();
     await this.waitlist.init();
+    await this.grants.init();
+    await this.mail.init();
     this.refreshCatalogs().catch((error) => log("warn", "catalog refresh failed", { error: error.message }));
     return this;
   }
@@ -186,6 +193,11 @@ class App {
       post("/v1/muse", this.muse), get("/v1/creations", this.listCreations), get("/v1/plans", this.plans),
       post("/v1/waitlist", this.waitlistJoin, { body: true }), post("/v1/checkout", this.checkout, { body: true }),
       post("/v1/feedback", this.feedback), get("/v1/rewards", this.rewardStats), get("/v1/rewards/dataset", this.rewardDataset),
+      get("/v1/device/capabilities", this.deviceCapabilities), get("/v1/device/grants", this.deviceGrants),
+      post("/v1/device/grants", this.deviceGrantSet), post("/v1/device/grants/approve-all", this.deviceGrantApproveAll), del("/v1/device/grants", this.deviceGrantRevokeAll),
+      get("/admin/mail", this.adminMail), post("/admin/mail", this.adminMailSave), post("/admin/mail/test", this.adminMailTest, { ...admin, json: false }),
+      get("/v1/mail/status", this.mailStatus), get("/v1/mail/inbox", this.mailInbox), get("/v1/mail/message", this.mailMessageRoute),
+      post("/v1/mail/send", this.mailSendRoute), get("/v1/mail/aliases", this.mailAliases), post("/v1/mail/aliases", this.mailAliasCreate), del("/v1/mail/aliases/:id", this.mailAliasDelete),
       post("/v1/rewards/train", this.rewardTrain, { ...admin, json: false }),
       get("/v1/teaching", this.listTeaching), post("/v1/teach", this.addTeaching), del("/v1/teaching/:id", this.deleteTeaching),
       get("/public/media/:id", this.publicMedia), get("/v1/me", this.me), get("/v1/usage", this.myUsage), get("/v1/requests", this.myRequests),
@@ -220,7 +232,7 @@ class App {
     res.setHeader("access-control-allow-headers", "authorization,content-type,x-api-key,x-ocean-cache");
     res.setHeader(
       "access-control-expose-headers",
-      "x-request-id,x-ratelimit-limit-requests,x-ratelimit-remaining-requests,x-ratelimit-reset-requests,x-ocean-model,x-ocean-upstream,x-ocean-latency-ms,x-ocean-cache,x-ocean-intellect,x-ocean-image,x-ocean-web"
+      "x-request-id,x-ratelimit-limit-requests,x-ratelimit-remaining-requests,x-ratelimit-reset-requests,x-ocean-model,x-ocean-upstream,x-ocean-latency-ms,x-ocean-cache,x-ocean-intellect,x-ocean-image,x-ocean-video,x-ocean-web,x-ocean-links"
     );
     res.setHeader("x-content-type-options", "nosniff");
     res.setHeader("x-frame-options", "SAMEORIGIN");
@@ -512,7 +524,9 @@ class App {
               ...body.messages,
             ];
             ctx.web = { query, source: research.search.source, results: research.search.results.length, fetched_at: research.search.fetched_at };
+            ctx.webSources = webSourceList(research);
             ctx.res.setHeader("x-ocean-web", (webExplicit ? "" : "auto:") + research.search.source + ":" + research.search.results.length);
+            ctx.res.setHeader("x-ocean-links", String(ctx.webSources.length));
           }
         } catch (error) {
           log("warn", "web lookup failed", { error: error?.message || String(error) });
@@ -562,6 +576,20 @@ class App {
         "AUTO IMAGE: The Ocean server is generating the image the user asked for and will attach it to this reply. Never say you cannot generate, draw, render or create images, and never suggest another tool or give a prompt to paste elsewhere. Reply in one or two short sentences describing the image you are showing. The user's prompt for the image is: \"" + ctx.chatImage.request.prompt + "\"."
       );
     }
+    // A clip request runs the same way: text answer plus a rendered video.
+    this.startChatVideo(ctx, body);
+    if (ctx.chatVideo) {
+      body.messages = withSystemNotice(
+        body.messages,
+        "AUTO VIDEO: The Ocean server is rendering the short video the user asked for and will attach it to this reply with a player. Never say you cannot generate, render or send videos, and never tell the user to use another tool. Reply in one or two short sentences describing the clip you are showing. The user's prompt for the video is: \"" + ctx.chatVideo.request.prompt + "\"."
+      );
+    }
+    if (ctx.webSources?.length) {
+      body.messages = withSystemNotice(
+        body.messages,
+        "LIVE LINKS: These source links were retrieved for this answer and are also shown as blue links under your reply:\n" + ctx.webSources.map((item, index) => (index + 1) + ". " + item.title + " — " + item.url).join("\n") + "\nMention the most relevant ones as markdown links when they help."
+      );
+    }
 
     const intellect = resolveIntellect({ body, alias: resolved.alias, messages: body.messages });
     const attemptMs = attemptTimeoutFor(this.config, intellect.mode);
@@ -604,6 +632,8 @@ class App {
             text: extractText(result.response),
           });
           await this.attachChatImage(ctx, result.response);
+          await this.attachChatVideo(ctx, result.response);
+          this.attachWebSources(ctx, result.response);
           sendJson(ctx.res, 200, result.response, {
             "x-ocean-model": requested,
             "x-ocean-upstream": result.upstream,
@@ -642,6 +672,8 @@ class App {
             intellect: { mode: "standard", requested: intellect.mode, fallback: true },
           };
           await this.attachChatImage(ctx, fallback.response);
+          await this.attachChatVideo(ctx, fallback.response);
+          this.attachWebSources(ctx, fallback.response);
           sendJson(ctx.res, 200, fallback.response, {
             "x-ocean-model": requested,
             "x-ocean-upstream": fallback.upstream,
@@ -663,18 +695,20 @@ class App {
         latencyMs: result.latencyMs, mode: intellect.mode, provider: result.provider, upstream: result.upstream,
       });
       await this.attachChatImage(ctx, result.response);
+      await this.attachChatVideo(ctx, result.response);
+      this.attachWebSources(ctx, result.response);
       sendJson(ctx.res, 200, result.response, {
         "x-ocean-model": requested,
         "x-ocean-upstream": result.upstream,
         "x-ocean-latency-ms": String(result.latencyMs),
-        "x-ocean-cache": result.cached ? "hit" : "miss",
+        "x-ocean-cache": ctx.webSources?.length ? "miss" : (result.cached ? "hit" : "miss"),
         "x-ocean-intellect": intellect.mode,
       });
     }
   }
 
   isCacheable(ctx, body, allowCache = true) {
-    if (!allowCache || ctx.chatImage) return false;
+    if (!allowCache || ctx.chatImage || ctx.chatVideo) return false;
     const bypass = String(ctx.req.headers["x-ocean-cache"] || "").toLowerCase() === "bypass" || body.cache === false;
     if (bypass) return false;
     const ceiling = Number(this.config.cache?.maxTemperature ?? 0.3);
@@ -918,6 +952,14 @@ class App {
             eight_k: Boolean(ctx.chatImage.request.eightK),
           },
         } : {}),
+        ...(ctx.chatVideo ? {
+          video: {
+            status: "generating",
+            prompt: ctx.chatVideo.request.prompt,
+            aspect: ctx.chatVideo.request.aspect,
+            resolution: ctx.chatVideo.request.resolution,
+          },
+        } : {}),
       },
     });
     const result = await this.deliberateChat(ctx, {
@@ -948,6 +990,8 @@ class App {
       });
     }
     await this.emitChatImage(ctx, { id, created, model: requested });
+    await this.emitChatVideo(ctx, { id, created, model: requested });
+    this.emitWebSources(ctx, { id, created, model: requested });
     sseWrite(ctx.res, {
       id,
       object: "chat.completion.chunk",
@@ -1108,7 +1152,7 @@ class App {
             created,
             model: requested,
             choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }],
-            ...((intellect || ctx.chatImage) ? {
+            ...((intellect || ctx.chatImage || ctx.chatVideo) ? {
               ocean: {
                 ...(intellect ? {
                   intellect: {
@@ -1126,6 +1170,14 @@ class App {
                     prompt: ctx.chatImage.request.prompt,
                     aspect: ctx.chatImage.request.aspect,
                     eight_k: Boolean(ctx.chatImage.request.eightK),
+                  },
+                } : {}),
+                ...(ctx.chatVideo ? {
+                  video: {
+                    status: "generating",
+                    prompt: ctx.chatVideo.request.prompt,
+                    aspect: ctx.chatVideo.request.aspect,
+                    resolution: ctx.chatVideo.request.resolution,
                   },
                 } : {}),
               },
@@ -1246,6 +1298,8 @@ class App {
       });
     }
     await this.emitChatImage(ctx, { id, created, model: requested });
+    await this.emitChatVideo(ctx, { id, created, model: requested });
+    this.emitWebSources(ctx, { id, created, model: requested });
     if (body.stream_options?.include_usage) {
       sseWrite(ctx.res, {
         id,
@@ -1802,6 +1856,295 @@ class App {
     return result;
   }
 
+  /* ---------------- chat video + live links ---------------- */
+
+  startChatVideo(ctx, body) {
+    if (body.video === false || body.chat_video === false) return null;
+    if (ctx.chatImage && body.video !== true) return null;
+    const text = lastUserMessageText(body.messages);
+    const force = body.video === true ? true : (body.video && typeof body.video === "object" ? body.video : null);
+    const request = detectVideoRequest(text, { force });
+    if (!request) return null;
+    if (!usable(this.providers.gemini)) return null;
+    ctx.chatVideo = { request, promise: this.createChatVideo(ctx, request) };
+    ctx.res.setHeader("x-ocean-video", "auto");
+    return ctx.chatVideo;
+  }
+
+  async createChatVideo(ctx, request) {
+    const started = Date.now();
+    const base = publicBaseUrl(ctx.req);
+    try {
+      const job = this.createVideoJob(ctx, {
+        prompt: request.prompt,
+        aspect_ratio: request.aspect,
+        resolution: request.resolution,
+        model: "ocean-video",
+      });
+      const waitMs = Math.max(500, Number(this.config.media?.chatVideoWaitMs ?? process.env.OCEAN_CHAT_VIDEO_WAIT_MS ?? 45000));
+      const deadline = Date.now() + waitMs;
+      while ((job.status === "queued" || job.status === "running") && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, Math.max(40, Number(this.config.media?.chatVideoPollMs ?? 120))));
+      }
+      const latencyMs = Date.now() - started;
+      if (job.status === "completed" && job.file) {
+        const item = { file_id: job.file.id, url: this.mediaUrl(job.file, base), mime: job.file.mime_type, bytes: job.file.bytes, width: job.output?.width || null, height: job.output?.height || null };
+        return { ok: true, request, job, items: [item], status: "generated", latencyMs, provider: job.fallback ? "ocean-motion" : "gemini", model: job.upstream };
+      }
+      if (job.status === "failed") {
+        return { ok: false, request, job, items: [], status: "failed", error: job.error?.message || "The video render failed.", latencyMs };
+      }
+      return { ok: true, request, job, items: [], status: "processing", latencyMs, pollUrl: base + "/v1/videos/" + job.id };
+    } catch (error) {
+      log("warn", "chat video failed", { error: error?.message || String(error), request: ctx.requestId });
+      return { ok: false, request, job: null, items: [], status: "failed", error: error?.message || String(error), latencyMs: Date.now() - started };
+    }
+  }
+
+  chatVideoSummary(result) {
+    const base = result.pollUrl || null;
+    return {
+      status: result.status,
+      id: result.job?.id || null,
+      prompt: result.request.prompt,
+      aspect: result.request.aspect,
+      resolution: result.request.resolution,
+      provider: result.provider || (result.job?.fallback ? "ocean-motion" : result.job?.upstream ? "gemini" : null),
+      poll_url: base,
+      items: (result.items || []).map((item) => ({ file_id: item.file_id, url: item.url, mime: item.mime, bytes: item.bytes })),
+      ...(result.status === "failed" ? { error: result.error } : {}),
+    };
+  }
+
+  async attachChatVideo(ctx, response) {
+    if (!ctx.chatVideo) return response;
+    const result = await ctx.chatVideo.promise;
+    if (!response || typeof response !== "object") return response;
+    const message = response.choices?.[0]?.message;
+    if (result.items.length) {
+      if (message) {
+        const videos = result.items.map((item) => ({ type: "video_url", video_url: { url: item.url }, file_id: item.file_id, mime: item.mime, bytes: item.bytes }));
+        message.videos = [...(Array.isArray(message.videos) ? message.videos : []), ...videos];
+        if (typeof message.content === "string") {
+          const missing = result.items.filter((item) => !message.content.includes(item.url));
+          if (missing.length) message.content = (message.content ? message.content.replace(/\s+$/, "") + "\n\n" : "") + videoMarkdown(missing);
+        }
+      }
+      response.ocean = { ...(response.ocean || {}), video: this.chatVideoSummary(result) };
+      ctx.res.setHeader("x-ocean-video", result.provider === "ocean-motion" ? "generated:fallback" : "generated:" + result.items.length);
+    } else if (result.status === "processing") {
+      response.ocean = { ...(response.ocean || {}), video: this.chatVideoSummary(result) };
+      if (message && typeof message.content === "string" && result.pollUrl) {
+        message.content = (message.content ? message.content.replace(/\s+$/, "") + "\n\n" : "") + "The video is still rendering: [watch it here](" + result.pollUrl + ")";
+      }
+      ctx.res.setHeader("x-ocean-video", "processing");
+    } else {
+      response.ocean = { ...(response.ocean || {}), video: this.chatVideoSummary(result), video_error: result.error };
+      if (message && typeof message.content === "string" && result.error && !message.content.includes(result.error)) {
+        message.content = (message.content ? message.content.replace(/\s+$/, "") + "\n\n" : "") + "Video could not be rendered: " + result.error;
+      }
+      ctx.res.setHeader("x-ocean-video", "failed");
+    }
+    return response;
+  }
+
+  async emitChatVideo(ctx, { id, created, model }) {
+    if (!ctx.chatVideo) return null;
+    const result = await ctx.chatVideo.promise;
+    if (result.items.length) {
+      sseWrite(ctx.res, {
+        id, object: "chat.completion.chunk", created, model,
+        choices: [{
+          index: 0,
+          delta: {
+            videos: result.items.map((item) => ({ type: "video_url", video_url: { url: item.url }, file_id: item.file_id, mime: item.mime, bytes: item.bytes })),
+          },
+          finish_reason: null,
+        }],
+        ocean: { video: this.chatVideoSummary(result) },
+      });
+    } else {
+      sseWrite(ctx.res, {
+        id, object: "chat.completion.chunk", created, model,
+        choices: [{ index: 0, delta: result.status === "processing" && result.pollUrl ? { content: "\n\nThe video is still rendering: [watch it here](" + result.pollUrl + ")" } : {}, finish_reason: null }],
+        ocean: { video: this.chatVideoSummary(result), ...(result.status === "failed" ? { video_error: result.error } : {}) },
+      });
+    }
+    return result;
+  }
+
+  attachWebSources(ctx, response) {
+    if (!ctx.webSources?.length || !response || typeof response !== "object") return response;
+    response.ocean = {
+      ...(response.ocean || {}),
+      web: { query: ctx.web?.query || null, source: ctx.web?.source || null, links: ctx.webSources },
+    };
+    return response;
+  }
+
+  emitWebSources(ctx, { id, created, model }) {
+    if (!ctx.webSources?.length) return;
+    sseWrite(ctx.res, {
+      id, object: "chat.completion.chunk", created, model,
+      choices: [{ index: 0, delta: {}, finish_reason: null }],
+      ocean: { web: { query: ctx.web?.query || null, source: ctx.web?.source || null, links: ctx.webSources } },
+    });
+  }
+
+  /* ---------------- device privileges ---------------- */
+
+  async deviceCapabilities(ctx) {
+    const grants = this.grants.grantsFor(ctx.record.id);
+    sendJson(ctx.res, 200, {
+      object: "ocean.device.capabilities",
+      count: CAPABILITIES.length,
+      capabilities: publicCapabilities(grants),
+    });
+  }
+
+  async deviceGrants(ctx) {
+    sendJson(ctx.res, 200, { object: "ocean.device.grants", grants: this.grants.grantsFor(ctx.record.id) });
+  }
+
+  async deviceGrantSet(ctx) {
+    const body = ctx.body || {};
+    const cap = capability(body.capability || body.id);
+    if (!cap) throw new HttpError(400, "Unknown capability. See GET /v1/device/capabilities.", { code: "unknown_capability", param: "capability" });
+    const state = String(body.state || body.grant || "").toLowerCase();
+    const next = state === "approved" || state === "approve" || state === "true" ? "approved" : state === "denied" || state === "deny" || state === "false" ? "denied" : "ask";
+    await this.grants.set(ctx.record.id, cap.id, next);
+    sendJson(ctx.res, 200, { object: "ocean.device.grant", capability: cap.id, state: next, grants: this.grants.grantsFor(ctx.record.id) });
+  }
+
+  async deviceGrantApproveAll(ctx) {
+    const body = ctx.body || {};
+    const ids = Array.isArray(body.capabilities) ? body.capabilities : CAPABILITIES.map((item) => item.id);
+    const grants = await this.grants.approveAll(ctx.record.id, ids);
+    sendJson(ctx.res, 200, { object: "ocean.device.grants", grants });
+  }
+
+  async deviceGrantRevokeAll(ctx) {
+    const grants = await this.grants.revokeAll(ctx.record.id);
+    sendJson(ctx.res, 200, { object: "ocean.device.grants", grants });
+  }
+
+  /* ---------------- Ocean Mail ---------------- */
+
+  mailOptions(ctx) {
+    return { tlsRejectUnauthorized: this.config.mail?.tlsRejectUnauthorized !== false && ctx.req.headers["x-ocean-test-tls"] !== "allow" };
+  }
+
+  requireMailAccount() {
+    const account = this.mail.secretAccount();
+    if (!account || !account.address || !account.password) {
+      throw new HttpError(400, "Connect your mailbox first: POST /admin/mail with the address, an app password and the IMAP/SMTP hosts.", { code: "mail_not_connected" });
+    }
+    return account;
+  }
+
+  async adminMail(ctx) {
+    sendJson(ctx.res, 200, {
+      object: "ocean.mail.config",
+      account: this.mail.publicAccount(),
+      presets: Object.values(MAIL_PRESETS),
+      aliases: (this.mail.data.aliases || []).map(({ password, ...rest }) => rest),
+    });
+  }
+
+  async adminMailSave(ctx) {
+    const body = ctx.body || {};
+    try {
+      const account = await this.mail.saveAccount(body);
+      sendJson(ctx.res, 200, { object: "ocean.mail.config", account, presets: Object.values(MAIL_PRESETS) });
+    } catch (error) {
+      throw new HttpError(error.status || 400, error.message, { code: error.code || "invalid_mail_config" });
+    }
+  }
+
+  async adminMailTest(ctx) {
+    const account = this.mail.secretAccount();
+    if (!account || !account.password) throw new HttpError(400, "Connect a mailbox first.", { code: "mail_not_connected" });
+    try {
+      const result = await imapTest(account, this.mailOptions(ctx));
+      sendJson(ctx.res, 200, { object: "ocean.mail.test", ok: true, ...result });
+    } catch (error) {
+      sendJson(ctx.res, 200, { object: "ocean.mail.test", ok: false, error: error.message || "The mailbox refused the sign-in." });
+    }
+  }
+
+  async mailStatus(ctx) {
+    const account = this.mail.publicAccount();
+    sendJson(ctx.res, 200, {
+      object: "ocean.mail.status",
+      connected: Boolean(account?.connected),
+      account: account ? { address: account.address, display_name: account.display_name, preset: account.preset, domain: account.domain } : null,
+      aliases: (this.mail.data.aliases || []).length,
+      presets: Object.keys(MAIL_PRESETS),
+    });
+  }
+
+  async mailInbox(ctx) {
+    const account = this.requireMailAccount();
+    try {
+      const limit = Math.max(1, Math.min(30, Number(ctx.url.searchParams.get("limit")) || 10));
+      const result = await imapInbox(account, { limit }, this.mailOptions(ctx));
+      sendJson(ctx.res, 200, { object: "ocean.mail.inbox", ...result });
+    } catch (error) {
+      throw new HttpError(502, "Inbox fetch failed: " + (error.message || "IMAP error"), { code: error.code || "mail_inbox_failed" });
+    }
+  }
+
+  async mailMessageRoute(ctx) {
+    const account = this.requireMailAccount();
+    const uid = Number(ctx.url.searchParams.get("uid"));
+    if (!Number.isInteger(uid) || uid < 1) throw new HttpError(400, "uid is required", { code: "missing_uid", param: "uid" });
+    try {
+      const result = await imapMessage(account, uid, this.mailOptions(ctx));
+      sendJson(ctx.res, 200, { object: "ocean.mail.message", ...result });
+    } catch (error) {
+      throw new HttpError(error.code === "mail_not_found" ? 404 : 502, "Message fetch failed: " + (error.message || "IMAP error"), { code: error.code || "mail_message_failed" });
+    }
+  }
+
+  async mailSendRoute(ctx) {
+    const account = this.requireMailAccount();
+    const body = ctx.body || {};
+    const to = body.to;
+    if (!to || (Array.isArray(to) && !to.length)) throw new HttpError(400, "to is required", { code: "missing_to", param: "to" });
+    try {
+      const result = await smtpSend(account, { to, subject: body.subject || "", text: body.text || body.body || "" }, this.mailOptions(ctx));
+      sendJson(ctx.res, 200, { object: "ocean.mail.sent", ...result, from: account.address });
+    } catch (error) {
+      throw new HttpError(502, "Send failed: " + (error.message || "SMTP error"), { code: error.code || "mail_send_failed" });
+    }
+  }
+
+  async mailAliases(ctx) {
+    sendJson(ctx.res, 200, { object: "ocean.mail.aliases", aliases: this.mail.data.aliases || [] });
+  }
+
+  async mailAliasCreate(ctx) {
+    const body = ctx.body || {};
+    const account = this.mail.publicAccount();
+    const baseAddress = body.base || account?.address || this.config.mail?.address || "";
+    const identity = generateIdentity({
+      baseAddress,
+      domain: body.domain || account?.domain || this.config.mail?.domain || (baseAddress.split("@")[1] || "oceangm.shop"),
+      label: body.label,
+      purpose: body.purpose,
+      displayName: body.display_name || body.displayName,
+      style: body.style === "dot" ? "dot" : "plus",
+    });
+    await this.mail.addAlias(identity);
+    sendJson(ctx.res, 201, { object: "ocean.mail.alias", alias: identity });
+  }
+
+  async mailAliasDelete(ctx, params) {
+    const removed = await this.mail.removeAlias(String(params.id || ""));
+    if (!removed) throw new HttpError(404, "No generated account with that id.", { code: "alias_not_found" });
+    sendJson(ctx.res, 200, { object: "ocean.mail.alias", deleted: true, id: params.id });
+  }
+
   async speech(ctx) {
     try {
       return await this.speechInner(ctx);
@@ -2306,6 +2649,14 @@ class App {
       throw new HttpError(503, "Video generation needs a Gemini key. Add one in Settings.", { type: "service_unavailable", code: "media_not_configured" });
     }
     const images = await this.collectImageInputs(body, ctx.record);
+    const job = this.createVideoJob(ctx, { ...body, prompt, model: requested, image: images[0] || null });
+    sendJson(ctx.res, 202, this.publicVideoJob(job, publicBaseUrl(ctx.req)));
+  }
+
+  /** Create and start a video job. Shared by the route and chat video. */
+  createVideoJob(ctx, body) {
+    const prompt = String(body.prompt || "").trim().slice(0, 4000);
+    const requested = String(body.model || "ocean-video").slice(0, 200);
     this.pruneVideoJobs();
     const job = {
       id: "vid_" + crypto.randomBytes(8).toString("hex"),
@@ -2315,8 +2666,8 @@ class App {
       prompt,
       aspect_ratio: aspectFromSize(body.aspect_ratio || body.size, "16:9"),
       resolution: ["360p", "720p", "1080p", "4k", "8k"].includes(String(body.resolution)) ? String(body.resolution) : "720p",
-      image: images[0] || null,
-      owner: ctx.record.id,
+      image: body.image || null,
+      owner: ctx.record?.id || null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
       started: Date.now(),
@@ -2330,7 +2681,7 @@ class App {
       job.error = { message: error.message || "The render failed.", code: error.code || "video_failed", retry_after_s: error.retryAfterS || null };
       job.updated_at = new Date().toISOString();
     });
-    sendJson(ctx.res, 202, this.publicVideoJob(job, publicBaseUrl(ctx.req)));
+    return job;
   }
 
   async runVideoJob(job) {
@@ -2540,6 +2891,9 @@ class App {
     const imageForce = body.image === true ? true : (body.image && typeof body.image === "object" ? body.image : null);
     const imageRequest = body.image === false ? null : detectImageRequest(message, { force: imageForce });
     const imagePromise = imageRequest ? this.createChatImage(ctx, imageRequest) : null;
+    const videoForce = body.video === true ? true : (body.video && typeof body.video === "object" ? body.video : null);
+    const videoRequest = body.video === false || imageRequest ? null : detectVideoRequest(message, { force: videoForce });
+    const videoPromise = videoRequest && usable(this.providers.gemini) ? this.createChatVideo(ctx, videoRequest) : null;
 
     const history = [];
     for (const item of (Array.isArray(body.history) ? body.history : []).slice(-10)) {
@@ -2563,6 +2917,12 @@ class App {
       messages[0] = {
         ...messages[0],
         content: messages[0].content + "\n\nAUTO IMAGE: The Ocean server is generating the image the user asked for and will show it beside your reply. Never say you cannot create or render images. Put one short sentence describing the image in 'say'. Prompt: \"" + imageRequest.prompt + "\".",
+      };
+    }
+    if (videoRequest) {
+      messages[0] = {
+        ...messages[0],
+        content: messages[0].content + "\n\nAUTO VIDEO: The Ocean server is rendering the short video the user asked for and will show a player beside your reply. Never say you cannot create or send videos. Put one short sentence describing the clip in 'say'. Prompt: \"" + videoRequest.prompt + "\"." ,
       };
     }
 
@@ -2600,6 +2960,8 @@ class App {
     const plan = normalizeMusePlan(meta.text);
     const image = imagePromise ? await imagePromise : null;
     if (image) ctx.res.setHeader("x-ocean-image", image.ok ? (image.fallback ? "generated:fallback" : "generated:" + image.items.length) : "failed");
+    const video = videoPromise ? await videoPromise : null;
+    if (video) ctx.res.setHeader("x-ocean-video", video.items.length ? "generated:" + video.items.length : video.status);
     sendJson(ctx.res, 200, {
       object: "ocean.muse",
       ...publicMusePlan(plan),
@@ -2607,6 +2969,7 @@ class App {
       reasoning: meta.reasoning || "",
       image: image?.ok ? this.chatImageSummary(image) : null,
       image_error: image && !image.ok ? image.error : null,
+      video: video ? this.chatVideoSummary(video) : null,
       file: fileMeta ? publicFile(fileMeta) : null,
       request_id: ctx.requestId,
     });
@@ -3001,6 +3364,31 @@ class App {
         non_streaming_field: "choices[0].message.images",
         note: 'Ask for an image in any chat message, for example "Draw a sunset over Dublin", or send image:false to skip.',
       },
+      chat_videos: {
+        enabled: true,
+        automatic: true,
+        streaming_field: "delta.videos",
+        non_streaming_field: "choices[0].message.videos",
+        note: 'Ask for a clip in any chat message, for example "Make a 6 second video of a drone over a city, 16:9". Send video:false to skip. A render still running after the wait returns poll_url.',
+      },
+      web_links: {
+        enabled: true,
+        field: "ocean.web.links",
+        header: "x-ocean-links",
+        note: "Search results retrieved for a chat answer are returned as title/url/snippet objects and shown as blue links under the reply.",
+      },
+      device_privileges: {
+        enabled: true,
+        capabilities: CAPABILITIES.length,
+        endpoints: ["GET /v1/device/capabilities", "GET /v1/device/grants", "POST /v1/device/grants", "DELETE /v1/device/grants"],
+        note: "Approve or deny each phone privilege (camera, microphone, location, notifications, contacts, Bluetooth and more); decisions persist per key.",
+      },
+      mail: {
+        enabled: true,
+        page: "/mail",
+        endpoints: ["GET /v1/mail/status", "GET /v1/mail/inbox", "GET /v1/mail/message?uid=", "POST /v1/mail/send", "GET /v1/mail/aliases", "POST /v1/mail/aliases", "DELETE /v1/mail/aliases/:id", "GET /admin/mail", "POST /admin/mail"],
+        note: "Sign in to a real IMAP/SMTP mailbox and generate real deliverable aliases.",
+      },
       max_context: 1048576,
       muse: {
         enabled: true,
@@ -3267,6 +3655,7 @@ class App {
     if (pathname === "/install") pathname = "/install.html";
     if (pathname === "/studio") pathname = "/studio.html";
     if (pathname === "/pricing") pathname = "/pricing.html";
+    if (pathname === "/mail") pathname = "/mail.html";
     if (pathname === "/favicon.ico") pathname = "/favicon.svg";
     const relative = pathname.replace(/^\/+/, "");
     if (relative.includes("..")) return false;
@@ -3964,6 +4353,20 @@ async function readJson(req) {
   } catch {
     throw new HttpError(400, "The body is not valid JSON.", { code: "invalid_json" });
   }
+}
+
+function webSourceList(research, max = 6) {
+  const seen = new Set();
+  const links = [];
+  const add = (item) => {
+    const url = String(item?.url || "").trim();
+    if (!url || seen.has(url) || !/^https?:\/\//i.test(url)) return;
+    seen.add(url);
+    links.push({ title: String(item.title || url).slice(0, 160), url, snippet: String(item.snippet || "").slice(0, 240) });
+  };
+  for (const item of research?.search?.results || []) add(item);
+  for (const page of research?.pages || []) add({ title: page.title, url: page.url, snippet: page.description || "" });
+  return links.slice(0, max);
 }
 
 function lastUserMessageText(messages, max = 4000) {

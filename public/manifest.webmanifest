@@ -89,6 +89,18 @@
           "sizes": "192x192"
         }
       ]
+    },
+    {
+      "name": "Ocean Mail",
+      "short_name": "Mail",
+      "description": "Read email and generate real accounts",
+      "url": "/mail"
+    },
+    {
+      "name": "Studio",
+      "short_name": "Studio",
+      "description": "Music, web and code",
+      "url": "/studio"
     }
   ]
 }

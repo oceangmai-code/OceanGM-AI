@@ -1,0 +1,24 @@
+/* Ocean Mail page chrome — the cards and controls live in shell.css. */
+.mail-top {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(10px + env(safe-area-inset-top)) 18px 10px;
+  background: linear-gradient(180deg, var(--shell-glass-strong), color-mix(in oklab, var(--shell-glass-strong) 76%, transparent));
+  -webkit-backdrop-filter: saturate(160%) blur(20px);
+  backdrop-filter: saturate(160%) blur(20px);
+  border-bottom: 1px solid var(--shell-hair);
+  view-transition-name: ocean-chrome;
+}
+.mail-top-right { display: flex; align-items: center; gap: 8px; }
+.mail-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mail-col { display: grid; gap: 0; min-width: 0; }
+.mail-shell .form-error { color: var(--red, #D70015); font-size: 12.5px; min-height: 18px; margin: 8px 0 0; }
+@media (max-width: 880px) {
+  .mail-shell { padding-top: 20px; }
+  .mail-card { border-radius: 20px; }
+}
