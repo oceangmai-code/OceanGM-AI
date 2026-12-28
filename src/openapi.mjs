@@ -390,7 +390,7 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
       "/v1/audio/speech": {
         post: {
           tags: ["Generate"],
-          summary: "Text to speech",
+          summary: "Text to speech with neural voices and prosody controls",
           operationId: "generateSpeech",
           requestBody: {
             required: true,
@@ -402,8 +402,22 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
                   properties: {
                     input: { type: "string", maxLength: 4000 },
                     model: { type: "string", default: "ocean-voice" },
-                    voice: { type: "string", default: "Kore" },
-                    instructions: { type: "string", description: "A style prompt, e.g. warm and confident." },
+                    voice: { type: "string", default: "Kore", description: "One of the 30 neural voices from GET /v1/voices." },
+                    preset: { type: "string", enum: ["friday", "jarvis", "natural", "nova", "whisper", "narrator", "newsroom"] },
+                    emotion: { type: "string", description: "warm, calm, confident, cheerful, playful, sultry, empathetic, serious, excited or deadpan." },
+                    accent: { type: "string", description: "neutral, irish, british, london, american, australian, scottish, indian or french." },
+                    pace: { type: "number", minimum: 0.75, maximum: 1.35, default: 1 },
+                    pitch: { type: "number", minimum: -6, maximum: 6, default: 0, description: "Semitones, as a direction to the model." },
+                    warmth: { type: "number", minimum: -100, maximum: 100, default: 20 },
+                    presence: { type: "number", minimum: -100, maximum: 100, default: 15 },
+                    breathiness: { type: "number", minimum: 0, maximum: 100, default: 25 },
+                    energy: { type: "number", minimum: 0, maximum: 100, default: 55 },
+                    articulation: { type: "number", minimum: 0, maximum: 100, default: 60 },
+                    pauses: { type: "string", enum: ["tight", "natural", "dramatic"], default: "natural" },
+                    style: { type: "string", description: "Free-text character direction, appended to the compiled prosody." },
+                    instructions: { type: "string", description: "Alias for style (kept for compatibility)." },
+                    humanize: { type: "boolean", default: true, description: "Apply the WAV humanizer (high-pass, warmth, presence, compression, normalise, fades)." },
+                    engine: { type: "string", enum: ["auto", "ocean", "openai", "elevenlabs"], default: "auto" },
                     format: { type: "string", enum: ["wav", "json"], default: "wav" },
                   },
                 },
@@ -412,10 +426,66 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
           },
           responses: {
             200: {
-              description: "Audio bytes, or JSON with a signed URL when format is json.",
+              description: "Audio bytes, or JSON with a signed URL when format is json. Headers carry x-ocean-voice, x-ocean-engine, x-ocean-preset and x-ocean-humanized.",
               content: { "audio/wav": { schema: { type: "string", format: "binary" } }, "application/json": { schema: { type: "object" } } },
             },
             400: { $ref: "#/components/responses/BadRequest" },
+            503: { description: "No speech provider is configured for the requested engine." },
+          },
+        },
+      },
+      "/v1/voices": {
+        get: {
+          tags: ["Generate"],
+          summary: "Voice catalog, presets, controls and available engines",
+          operationId: "listVoices",
+          responses: {
+            200: {
+              description: "30 neural voice profiles with character notes, seven presets, slider controls, emotions, accents and engine availability.",
+              content: { "application/json": { schema: { type: "object" } } },
+            },
+          },
+        },
+      },
+      "/v1/audio/transcriptions": {
+        post: {
+          tags: ["Generate"],
+          summary: "Crisp speech-to-text transcription",
+          operationId: "transcribeAudio",
+          requestBody: {
+            required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    file: { type: "string", format: "binary", description: "Audio clip up to 10 minutes / 150 MB." },
+                    language: { type: "string", description: "Optional language hint." },
+                    prompt: { type: "string", description: "Optional context hint (names, jargon)." },
+                  },
+                },
+              },
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    file_id: { type: "string", description: "An uploaded audio file id from /v1/files." },
+                    audio: { type: "string", description: "Base64 audio bytes or a data URI." },
+                    mime_type: { type: "string" },
+                    language: { type: "string" },
+                    prompt: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "The verbatim, punctuated transcript with duration and model metadata.",
+              content: { "application/json": { schema: { type: "object", properties: { object: { type: "string" }, text: { type: "string" }, model: { type: "string" }, duration_seconds: { type: "number" } } } } },
+            },
+            400: { $ref: "#/components/responses/BadRequest" },
+            413: { description: "Audio over 10 minutes or 150 MB." },
           },
         },
       },

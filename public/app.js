@@ -2172,7 +2172,9 @@ function renderDocs() {
       ${endpointRow("GET", "/v1/music/status", "Which music engine is active, whether hosted Lyria is ready, and why not.")}
       ${endpointRow("POST", "/v1/generate", "One-shot prompt to text. A smaller native shape.")}
       ${endpointRow("POST", "/v1/images/generations", "Text to image, and image edits. Returns a file id and a signed URL.")}
-      ${endpointRow("POST", "/v1/audio/speech", "Text to speech. Returns audio/wav bytes, or JSON with a URL when format is json.")}
+      ${endpointRow("GET", "/v1/voices", "Voice catalog: 30 neural voices with character notes, 7 presets, slider controls, emotions, accents and engines.")}
+      ${endpointRow("POST", "/v1/audio/speech", "Text to speech with presets and prosody tweaks (emotion, accent, pace, pitch, warmth, presence, breathiness, energy, articulation, style). Humanized WAV by default; JSON with a URL when format is json.")}
+      ${endpointRow("POST", "/v1/audio/transcriptions", "Crisp speech-to-text: multipart file, raw audio, base64 JSON or a file_id. Returns a verbatim, punctuated transcript.")}
       ${endpointRow("POST", "/v1/audio/music", "Text to music with Lyria, falling back to Ocean's offline composer with a stated reason.")}
       ${endpointRow("POST", "/v1/music/compose", "Compose harmony, bass, melody and drums. Renders WAV and MIDI offline, up to ten minutes.")}
       ${endpointRow("POST", "/v1/videos/generations", "Start a video render. Returns 202 with a job id to poll.")}

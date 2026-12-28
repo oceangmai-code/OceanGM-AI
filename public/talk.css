@@ -452,6 +452,34 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
   outline: none;
 }
 .field input[type="range"] { width: 100%; accent-color: var(--amber); }
+.field input[type="text"], .field input.text-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  outline: none;
+}
+.field input[type="text"]:focus { border-color: var(--amber); }
+.voice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.voice-block { gap: 9px; }
+.voice-presets .preset.active { background: var(--amber); border-color: var(--amber); color: #1B1408; }
+.mic-meter {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.mic-meter i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--green), var(--amber), var(--red));
+  transition: width .06s linear;
+}
+@media (max-width: 420px) { .voice-grid { grid-template-columns: 1fr; } }
 .switch {
   display: flex;
   align-items: center;

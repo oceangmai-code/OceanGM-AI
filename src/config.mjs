@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deepMerge, log, parseBool } from "./util.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const VERSION = "1.12.0";
+export const VERSION = "1.13.0";
 
 // Gemini's free tier serves the 4-tier models in bursts: top tiers can be
 // out of quota, busy or slow while the flash-lite lanes still answer. Trying

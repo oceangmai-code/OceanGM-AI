@@ -42,7 +42,22 @@ import {
   uuid,
 } from "./util.mjs";
 import { openApiSpec } from "./openapi.mjs";
-import { FileStore, MAX_FILE_BYTES, MAX_MEDIA_SECONDS, parseDataUri, parseMultipart, publicFile } from "./files.mjs";
+import { FileStore, MAX_FILE_BYTES, MAX_MEDIA_SECONDS, parseDataUri, parseMultipart, probeMediaDuration, publicFile } from "./files.mjs";
+import {
+  ACCENTS,
+  EMOTIONS,
+  ELEVEN_VOICES,
+  TRANSCRIBE_MODELS,
+  VOICE_CONTROLS,
+  VOICE_PRESETS,
+  VOICE_PROFILES,
+  compileVoiceStyle,
+  elevenLabsKey,
+  elevenSpeech,
+  humanizeWav,
+  transcribeAudio,
+  voiceCatalog,
+} from "./voice.mjs";
 import { DOCUMENT_FORMATS, buildDocument, normalizeFormat, safeFilename } from "./documents.mjs";
 import { renderComposition, renderMusic } from "./synth.mjs";
 import { buildMuseSystem, normalizeMusePlan, publicMusePlan, sanitizeDevice } from "./muse.mjs";
@@ -184,6 +199,7 @@ class App {
       post("/v1/files", this.uploadFile, { json: false }), get("/v1/files", this.listFiles), get("/v1/files/:id", this.getFile),
       get("/v1/files/:id/content", this.fileContent), del("/v1/files/:id", this.deleteFile), post("/v1/files/generate", this.generateFile),
       post("/v1/images/generations", this.generateImages), post("/v1/audio/speech", this.speech), post("/v1/audio/music", this.music),
+      get("/v1/voices", this.voices), post("/v1/audio/transcriptions", this.transcriptions, { json: false }),
       post("/v1/music/compose", this.musicCompose), post("/v1/music/ask", this.musicAsk), post("/v1/music/theory", this.musicTheory),
       get("/v1/music/status", this.musicStatus),
       post("/v1/web/search", this.webSearchRoute), post("/v1/web/fetch", this.webFetchRoute), post("/v1/web/links", this.webLinksRoute),
@@ -2163,43 +2179,84 @@ class App {
     this.checkAllowed(ctx.record, requested, { targets: [requested] });
     this.checkQuota(ctx.record);
     const provider = this.mediaProvider("audio");
-    if (!provider) {
-      throw new HttpError(503, "Speech needs a Gemini or OpenAI key. Add one in Settings.", { type: "service_unavailable", code: "media_not_configured" });
+    const elevenKey = elevenLabsKey();
+    const wantedEngine = String(body.engine || "").toLowerCase();
+    const prefersEleven = wantedEngine === "elevenlabs" || /^eleven/i.test(requested) || /lifelike/i.test(requested);
+    let engine;
+    if (prefersEleven) {
+      if (!elevenKey) {
+        throw new HttpError(503, "The ElevenLabs tier needs ELEVENLABS_API_KEY in the environment. The Ocean Neural engine works without it.", { type: "service_unavailable", code: "voice_engine_not_configured" });
+      }
+      engine = "elevenlabs";
+    } else if (provider) {
+      engine = provider.id;
+    } else if (elevenKey) {
+      engine = "elevenlabs";
+    } else {
+      throw new HttpError(503, "Speech needs a Gemini or OpenAI key, or ELEVENLABS_API_KEY for the lifelike tier. Add one in Settings.", { type: "service_unavailable", code: "media_not_configured" });
     }
-    const voice = normalizeVoice(body.voice);
-    const style = body.instructions || body.style ||
+    const compiled = compileVoiceStyle(body);
+    const engineVoice = normalizeVoice(body.voice || compiled.voice);
+    const style = compiled.style || body.instructions || body.style ||
       "Speak as a calm, warm, articulate female assistant: low, unhurried and precise, with subtle warmth. Natural breath and phrasing, never robotic or sing-song.";
+    const humanize = body.humanize !== false;
     const started = Date.now();
     let result;
-    if (provider.id === "openai") {
-      result = await openaiSpeech({ provider: provider.provider, model: requested.startsWith("ocean") ? "gpt-4o-mini-tts" : requested, input, voice: openaiVoice(body.voice), signal: ctx.abort.signal });
+    if (engine === "elevenlabs") {
+      result = await elevenSpeech({
+        apiKey: elevenKey, voiceId: body.voice || compiled.voice, model: String(body.eleven_model || "eleven_v3"),
+        text: input, style, params: compiled.params, signal: ctx.abort.signal,
+      });
+    } else if (engine === "openai") {
+      result = await openaiSpeech({
+        provider: provider.provider, model: requested.startsWith("ocean") ? "gpt-4o-mini-tts" : requested, input,
+        voice: openaiVoice(body.voice || compiled.voice), instructions: style, speed: compiled.params.pace, signal: ctx.abort.signal,
+      });
     } else {
-      result = await generateSpeech({ provider: provider.provider, model: MEDIA_ALIASES[requested]?.upstream || requested, input, voice, style, signal: ctx.abort.signal });
+      result = await generateSpeech({
+        provider: provider.provider, model: MEDIA_ALIASES[requested]?.upstream || requested, input,
+        voice: engineVoice, style, signal: ctx.abort.signal,
+      });
     }
     const wav = ensureWav(result.data, result.mime);
+    const humanized = humanize && wav.mime === "audio/wav";
+    if (humanized) humanizeWav(wav.buffer, { ...compiled.params, normalize: body.normalize !== false });
     const meta = await this.storeMedia({
       buffer: wav.buffer,
       mime: wav.mime,
-      filename: "ocean-voice-" + Date.now() + ".wav",
+      filename: "ocean-voice-" + Date.now() + "." + extensionForMime(wav.mime, "wav"),
       owner: ctx.record.id,
       purpose: "generated-audio",
     });
-    this.markProvider(provider.id, null);
+    if (engine !== "elevenlabs") this.markProvider(engine, null);
     this.recordUsage({
-      record: ctx.record, model: requested, upstream: MEDIA_ALIASES[requested]?.upstream || requested, provider: provider.id, usage: result.usage || null,
+      record: ctx.record, model: requested, upstream: engine === "elevenlabs" ? String(body.eleven_model || "eleven_v3") : (MEDIA_ALIASES[requested]?.upstream || requested), provider: engine, usage: result.usage || null,
       latencyMs: Date.now() - started, status: 200, stream: false, cached: false, requestId: ctx.requestId, body, text: "",
     });
     const wantsJson = String(body.format || body.response_format || ctx.url.searchParams.get("format") || "").toLowerCase() === "json";
+    const headers = {
+      "x-ocean-model": requested,
+      "x-ocean-voice": engineVoice,
+      "x-ocean-engine": engine,
+      "x-ocean-humanized": humanized ? "1" : "0",
+      "x-ocean-preset": compiled.preset || "",
+    };
+    for (const [key, value] of Object.entries(headers)) ctx.res.setHeader(key, value);
     if (wantsJson) {
       sendJson(ctx.res, 200, {
         object: "ocean.speech",
         model: requested,
-        voice,
+        voice: engineVoice,
+        engine,
+        preset: compiled.preset,
+        style,
+        params: { ...compiled.params, emotion: compiled.emotion, accent: compiled.accent, pauses: compiled.pauses },
+        humanized,
         file_id: meta.id,
         url: this.mediaUrl(meta, publicBaseUrl(ctx.req)),
         mime_type: meta.mime,
         bytes: meta.bytes,
-        ocean: { provider: provider.id, request_id: ctx.requestId },
+        ocean: { provider: engine, request_id: ctx.requestId },
       });
       return;
     }
@@ -2208,11 +2265,118 @@ class App {
       "content-length": meta.bytes,
       "content-disposition": 'inline; filename="' + meta.filename + '"',
       "cache-control": "no-store",
-      "x-ocean-model": requested,
+      ...headers,
       "x-ocean-file-id": meta.id,
       "x-ocean-url": this.mediaUrl(meta, publicBaseUrl(ctx.req)),
     });
     ctx.res.end(wav.buffer);
+  }
+
+  async voices(ctx) {
+    sendJson(ctx.res, 200, voiceCatalog({
+      gemini: usable(this.providers.gemini),
+      openai: usable(this.providers.openai),
+    }));
+  }
+
+  async transcriptions(ctx) {
+    try {
+      return await this.transcriptionsInner(ctx);
+    } catch (error) {
+      throw mediaHttpError(error);
+    }
+  }
+
+  async transcriptionsInner(ctx) {
+    const type = String(ctx.req.headers["content-type"] || "");
+    let buffer = null;
+    let mime = "";
+    let filename = "audio";
+    let language = String(ctx.url.searchParams.get("language") || "");
+    let hint = String(ctx.url.searchParams.get("hint") || ctx.url.searchParams.get("prompt") || "");
+    if (type.toLowerCase().includes("multipart/form-data")) {
+      const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(type);
+      if (!match) throw new HttpError(400, "multipart/form-data needs a boundary.", { code: "invalid_multipart" });
+      const raw = await readRaw(ctx.req, MAX_FILE_BYTES + 128 * 1024);
+      const parts = parseMultipart(raw, (match[1] || match[2]).trim());
+      const filePart = parts.find((part) => part.filename) || parts.find((part) => part.name === "file" || part.name === "audio");
+      if (!filePart) throw new HttpError(400, 'Attach the audio in a form field named "file".', { code: "missing_file", param: "file" });
+      buffer = Buffer.from(filePart.data);
+      filename = filePart.filename || "audio";
+      mime = filePart.contentType || mime;
+      const langPart = parts.find((part) => part.name === "language");
+      if (langPart) language = langPart.data.toString("utf8").trim();
+      const hintPart = parts.find((part) => part.name === "prompt" || part.name === "hint");
+      if (hintPart) hint = hintPart.data.toString("utf8").trim();
+    } else {
+      const raw = await readRaw(ctx.req, MAX_FILE_BYTES + 1024);
+      if (type.toLowerCase().includes("application/json")) {
+        let body;
+        try { body = JSON.parse(raw.toString("utf8") || "{}"); } catch {
+          throw new HttpError(400, "Send valid JSON or multipart form data.", { code: "invalid_json" });
+        }
+        language = String(body.language || language || "");
+        hint = String(body.prompt || body.hint || hint || "");
+        const fileId = body.file_id || body.fileId;
+        if (fileId) {
+          const meta = this.files.require(String(fileId), ctx.record);
+          buffer = await this.files.read(meta.id);
+          mime = meta.mime;
+          filename = meta.filename || filename;
+        } else if (body.audio) {
+          const rawAudio = String(body.audio);
+          const parsed = /^data:/.test(rawAudio) ? parseDataUri(rawAudio) : null;
+          buffer = parsed ? parsed.buffer : Buffer.from(rawAudio, "base64");
+          mime = body.mime_type || body.mimeType || parsed?.mime || "audio/wav";
+        }
+      } else if (raw.length) {
+        buffer = raw;
+        filename = String(ctx.req.headers["x-filename"] || ctx.url.searchParams.get("name") || "audio.webm");
+        mime = type && !type.includes("octet-stream") ? type : "";
+      }
+    }
+    if (!buffer || !buffer.length) throw new HttpError(400, "Send audio as multipart (field file), raw bytes, base64 JSON or a file_id.", { code: "missing_audio", param: "file" });
+    const audioMime = (mime || mimeFor(filename) || "audio/wav").split(";")[0].trim().toLowerCase();
+    if (!/^audio\//.test(audioMime) && audioMime !== "video/webm") {
+      throw new HttpError(415, "Transcription accepts audio files only.", { code: "unsupported_audio_type", param: "file" });
+    }
+    if (buffer.length > MAX_FILE_BYTES) throw new HttpError(413, "Audio for transcription is limited to 150 MB.", { code: "file_too_large", param: "file" });
+    const durationSeconds = await probeMediaDuration(buffer, audioMime).catch(() => null);
+    if (Number.isFinite(durationSeconds) && durationSeconds > MAX_MEDIA_SECONDS + 1) {
+      throw new HttpError(413, "That clip is " + Math.round(durationSeconds) + " seconds. Transcription accepts up to 10 minutes.", { code: "media_too_long" });
+    }
+    this.checkQuota(ctx.record);
+    if (!usable(this.providers.gemini)) {
+      throw new HttpError(503, "Crisp transcription needs a Gemini key. Add one in Settings, or use the browser's own speech recognition.", { type: "service_unavailable", code: "media_not_configured" });
+    }
+    let result = null;
+    let lastError = null;
+    for (const model of TRANSCRIBE_MODELS) {
+      try {
+        result = await transcribeAudio({
+          provider: this.providers.gemini, model, buffer, mime: audioMime,
+          language, hint, signal: ctx.abort.signal,
+        });
+        break;
+      } catch (error) {
+        lastError = error;
+        const retryable = [404, 429, 500, 502, 503, 504].includes(error?.status || error?.upstreamStatus);
+        if (!retryable) throw error;
+      }
+    }
+    if (!result) throw lastError || new Error("Transcription failed.");
+    this.markProvider("gemini", null);
+    sendJson(ctx.res, 200, {
+      object: "ocean.transcription",
+      text: result.text,
+      model: result.model,
+      language: language || null,
+      duration_seconds: Number.isFinite(durationSeconds) ? Math.round(durationSeconds * 10) / 10 : null,
+      bytes: buffer.length,
+      mime_type: audioMime,
+      usage: result.usage,
+      ocean: { provider: "gemini", request_id: ctx.requestId },
+    });
   }
 
   async music(ctx) {
@@ -3415,12 +3579,40 @@ class App {
         voices: VOICES,
         image_endpoint: "POST /v1/images/generations",
         speech_endpoint: "POST /v1/audio/speech",
+        voices_endpoint: "GET /v1/voices",
+        transcription_endpoint: "POST /v1/audio/transcriptions",
         music_endpoint: "POST /v1/audio/music",
         video_endpoint: "POST /v1/videos/generations",
         file_endpoint: "POST /v1/files/generate",
         creations_endpoint: "GET /v1/creations",
         compose_endpoint: "POST /v1/music/compose",
         music_ask_endpoint: "POST /v1/music/ask",
+      },
+      voice: {
+        neural_tts: usable(this.providers.gemini) || usable(this.providers.openai) || Boolean(elevenLabsKey()),
+        voices: VOICE_PROFILES.length,
+        presets: VOICE_PRESETS.map((preset) => preset.id),
+        presets_endpoint: "GET /v1/voices",
+        speech_endpoint: "POST /v1/audio/speech",
+        transcription_endpoint: "POST /v1/audio/transcriptions",
+        engines: [
+          { id: "ocean", label: "Ocean Neural (Gemini 3.8 Flash TTS)", available: usable(this.providers.gemini) },
+          { id: "openai", label: "OpenAI gpt-4o-mini-tts", available: usable(this.providers.openai) },
+          { id: "elevenlabs", label: "ElevenLabs v3 (lifelike tier)", available: Boolean(elevenLabsKey()) },
+        ],
+        emotions: EMOTIONS.map((item) => item.id),
+        accents: ACCENTS.map((item) => item.id),
+        controls: VOICE_CONTROLS.map((item) => item.id),
+        humanize: true,
+        elevenlabs_voices: elevenLabsKey() ? ELEVEN_VOICES.length : 0,
+        crisp_capture: {
+          constraints: ["echoCancellation", "noiseSuppression", "autoGainControl", "channelCount:1", "sampleRate:48000"],
+          live_meter: true,
+          input_gain: true,
+          device_picker: true,
+          server_fallback: "POST /v1/audio/transcriptions",
+        },
+        note: "Neural voices with prosody presets, a WAV humanizer and Gemini-backed crisp transcription. Set ELEVENLABS_API_KEY to unlock the most lifelike tier.",
       },
       web: {
         search: true,

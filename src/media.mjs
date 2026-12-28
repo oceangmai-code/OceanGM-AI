@@ -305,7 +305,7 @@ export async function generateImage({ provider, model, prompt, images = [], aspe
 /* ---------------- speech ---------------- */
 
 export async function generateSpeech({ provider, model, input, voice = "Kore", style = null, signal, timeoutMs = 240000 }) {
-  const annotations = style ? [{ type: "speech_metadata", style: String(style).slice(0, 200) }] : [];
+  const annotations = style ? [{ type: "speech_metadata", style: String(style).slice(0, 1200) }] : [];
   const body = {
     model,
     input: [{ type: "user_input", content: [{ type: "text", text: String(input), ...(annotations.length ? { annotations } : {}) }] }],
@@ -320,8 +320,9 @@ export async function generateSpeech({ provider, model, input, voice = "Kore", s
   } catch (error) {
     if (!(error?.upstreamStatus === 400 || error?.upstreamStatus === 404)) throw error;
   }
+  const fallbackText = style ? "Voice direction: " + String(style).slice(0, 800) + "\n\nRead this aloud:\n" + String(input) : String(input);
   const payload = await geminiGenerate(provider, model, {
-    contents: [{ role: "user", parts: [{ text: String(input) }] }],
+    contents: [{ role: "user", parts: [{ text: fallbackText }] }],
     generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
   }, { signal, timeoutMs });
   const block = blockFromGenerate(payload, "audio");
@@ -420,10 +421,13 @@ function openaiImageResult(payload) {
   throw new UpstreamError("OpenAI returned no image.", { status: 502, code: "empty_generation", provider: "openai" });
 }
 
-export async function openaiSpeech({ provider, model, input, voice = "alloy", signal, timeoutMs = 240000 }) {
+export async function openaiSpeech({ provider, model, input, voice = "alloy", instructions = null, speed = null, signal, timeoutMs = 240000 }) {
+  const body = { model, input: String(input), voice, response_format: "wav" };
+  if (instructions) body.instructions = String(instructions).slice(0, 1200);
+  if (Number.isFinite(Number(speed)) && Number(speed) > 0) body.speed = Math.max(0.25, Math.min(4, Number(speed)));
   const response = await postJson(provider.baseUrl + "/audio/speech", {
     headers: provider.apiKey ? { authorization: "Bearer " + provider.apiKey } : {},
-    body: { model, input: String(input), voice, response_format: "wav" },
+    body,
     signal,
     timeoutMs,
   });

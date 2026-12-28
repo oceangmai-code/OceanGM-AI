@@ -28,6 +28,7 @@ import { withPersona } from "../src/persona.mjs";
 import { detectImageRequest } from "../src/chat-images.mjs";
 import { detectVideoRequest } from "../src/chat-video.mjs";
 import { generateIdentity } from "../src/mail.mjs";
+import { VOICE_PRESETS, VOICE_PROFILES, compileVoiceStyle, humanizeWav, parseWav, voicePreset, wavPeakDb } from "../src/voice.mjs";
 
 const TEST_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const TEST_WAV = pcmToWav(Buffer.alloc(320, 0), { sampleRate: 24000, channels: 1, bits: 16 });
@@ -517,7 +518,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.12.0");
+    assert.equal(health.payload.version, "1.13.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -3100,7 +3101,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261227b"));
+      assert.ok(html.includes("20261228a"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
@@ -3410,7 +3411,7 @@ describe("OCEAN AI", () => {
       assert.match(studioHtml, /class="ocean-pagenav"/);
       assert.match(await fetch(base + "/app.js").then((response) => response.text()), /delta\.images/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v31/);
+      assert.match(sw, /ocean-shell-v32/);
       assert.match(sw, /markdown\.js/);
     });
   });
@@ -3759,9 +3760,9 @@ describe("OCEAN AI", () => {
       const base = "http://127.0.0.1:" + app._port;
       for (const [pagePath] of [["/"], ["/talk"], ["/muse"], ["/studio"], ["/mail"], ["/pricing"]]) {
         const html = await fetch(base + pagePath).then((response) => response.text());
-        assert.match(html, /\/shell\.css\?v=20261227b/, pagePath + " loads shell.css");
-        assert.match(html, /\/shell\.js\?v=20261227b/, pagePath + " loads shell.js");
-        assert.match(html, /20261227b/, pagePath + " uses the new asset stamp");
+        assert.match(html, /\/shell\.css\?v=20261228a/, pagePath + " loads shell.css");
+        assert.match(html, /\/shell\.js\?v=20261228a/, pagePath + " loads shell.js");
+        assert.match(html, /20261228a/, pagePath + " uses the new asset stamp");
       }
       const shellCss = await fetch(base + "/shell.css").then((response) => response.text());
       assert.match(shellCss, /@view-transition\s*\{\s*navigation:\s*auto/);
@@ -3793,13 +3794,197 @@ describe("OCEAN AI", () => {
       assert.match(links, /class="ocean-sources"/);
       assert.match(links, /href="https:\/\/docs\.example\.org"/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v31/);
+      assert.match(sw, /ocean-shell-v32/);
       assert.match(sw, /shell\.js/);
       assert.match(sw, /mail\.js/);
       const studio = await fetch(base + "/studio").then((response) => response.text());
       assert.match(studio, /href="\/mail"/);
       const index = await fetch(base + "/").then((response) => response.text());
       assert.match(index, /href="\/mail"/);
+    });
+  });
+
+  describe("Ocean 1.13: Voice Studio, lifelike TTS, humanizer and crisp capture", () => {
+    let voiceKey = adminKey;
+    before(async () => {
+      const created = await call("/admin/keys", { method: "POST", body: { name: "voice-studio-tests", role: "admin", limits: { rpm: 1000 } } });
+      voiceKey = created.payload.key;
+    });
+    const vcall = (pathname, options = {}) => call(pathname, { key: voiceKey, ...options });
+    test("the voice catalog and prosody compiler are rich and clamped", () => {
+      assert.equal(VOICE_PROFILES.length, 30);
+      assert.equal(new Set(VOICE_PROFILES.map((voice) => voice.id)).size, 30);
+      assert.ok(VOICE_PRESETS.some((preset) => preset.id === "friday"));
+      assert.ok(VOICE_PRESETS.some((preset) => preset.id === "whisper"));
+      assert.equal(voicePreset("jarvis").voice, "Charon");
+
+      const friday = compileVoiceStyle({ preset: "friday", pace: 1.2, emotion: "sultry", accent: "irish", breathiness: 80 });
+      assert.equal(friday.voice, "Kore");
+      assert.equal(friday.params.pace, 1.2);
+      assert.match(friday.style, /Delivery: low, sultry/);
+      assert.match(friday.style, /soft, natural Irish lilt/);
+      assert.match(friday.style, /noticeably quicker/);
+      assert.match(friday.style, /audible natural breaths/);
+      assert.match(friday.style, /Character: /);
+
+      const clamped = compileVoiceStyle({ pace: 99, pitch: -99, warmth: 999, presence: -999, breathiness: 500, energy: -5, articulation: 1000 });
+      assert.equal(clamped.params.pace, 1.35);
+      assert.equal(clamped.params.pitch, -6);
+      assert.equal(clamped.params.warmth, 100);
+      assert.equal(clamped.params.presence, -100);
+      assert.equal(clamped.params.breathiness, 100);
+      assert.equal(clamped.params.energy, 0);
+      assert.equal(clamped.params.articulation, 100);
+      assert.match(clamped.style, /crisp consonants/);
+    });
+
+    test("humanizeWav applies studio polish without changing the WAV shape", () => {
+      const samples = 2400;
+      const quiet = Buffer.alloc(samples * 2);
+      for (let i = 0; i < samples; i += 1) {
+        quiet.writeInt16LE(Math.round(0.08 * 32767 * Math.sin((i / 24000) * Math.PI * 2 * 220)), i * 2);
+      }
+      const wav = pcmToWav(quiet, { sampleRate: 24000, channels: 1, bits: 16 });
+      const beforePeak = wavPeakDb(wav);
+      const out = humanizeWav(Buffer.from(wav), { warmth: 30, presence: 20, breathiness: 25, normalize: true });
+      assert.equal(out.length, wav.length);
+      assert.equal(parseWav(out).data.size, parseWav(wav).data.size);
+      assert.ok(wavPeakDb(out) > beforePeak + 6, "quiet speech should be lifted toward -1 dBFS");
+      assert.ok(wavPeakDb(out) < -0.5 && wavPeakDb(out) > -1.6, "peak lands near -1 dBFS");
+      // Non-WAV bytes pass through untouched.
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+      assert.equal(humanizeWav(png), png);
+    });
+
+    test("GET /v1/voices returns the catalog, presets, controls and engines", async () => {
+      const unauth = await vcall("/v1/voices", { key: null });
+      assert.equal(unauth.response.status, 401);
+      const result = await vcall("/v1/voices");
+      assert.equal(result.response.status, 200);
+      assert.equal(result.payload.object, "ocean.voices");
+      assert.equal(result.payload.data.length, 30);
+      assert.equal(result.payload.presets.length, 7);
+      const ids = result.payload.controls.map((control) => control.id);
+      for (const id of ["pace", "pitch", "warmth", "presence", "breathiness", "energy", "articulation"]) assert.ok(ids.includes(id));
+      assert.ok(result.payload.emotions.some((emotion) => emotion.id === "sultry"));
+      assert.ok(result.payload.accents.some((accent) => accent.id === "irish"));
+      const ocean = result.payload.engines.find((engine) => engine.id === "ocean");
+      assert.equal(ocean.available, true);
+      assert.equal(result.payload.endpoints.transcribe, "POST /v1/audio/transcriptions");
+    });
+
+    test("speech compiles tweaks into the provider style and reports engine headers", async () => {
+      const result = await vcall("/v1/audio/speech", {
+        method: "POST",
+        body: {
+          input: "Try this voice on.", format: "json", preset: "friday", voice: "Sulafat",
+          emotion: "playful", accent: "scottish", pace: 1.1, pitch: 1.5, warmth: 40, presence: 30,
+          breathiness: 60, energy: 70, articulation: 75, style: "a hint of mischief", humanize: true,
+        },
+      });
+      assert.equal(result.response.status, 200);
+      assert.equal(result.payload.engine, "gemini");
+      assert.equal(result.payload.voice, "Sulafat");
+      assert.equal(result.payload.preset, "friday");
+      assert.equal(result.payload.humanized, true);
+      assert.equal(result.payload.params.emotion, "playful");
+      assert.equal(result.payload.params.accent, "scottish");
+      assert.match(result.payload.style, /playful and lightly teasing/);
+      assert.match(result.payload.style, /gentle Scottish accent/);
+      assert.match(result.payload.style, /a hint of mischief/);
+      assert.equal(result.response.headers.get("x-ocean-voice"), "Sulafat");
+      assert.equal(result.response.headers.get("x-ocean-engine"), "gemini");
+      assert.equal(result.response.headers.get("x-ocean-preset"), "friday");
+      assert.equal(result.response.headers.get("x-ocean-humanized"), "1");
+
+      const ttsCall = geminiState.calls
+        .filter((entry) => entry.path.endsWith("/interactions") && String(entry.body?.model || "").includes("tts"))
+        .at(-1);
+      assert.ok(ttsCall, "a TTS interaction was sent");
+      const annotation = ttsCall.body.input[0].content[0].annotations?.[0];
+      assert.equal(annotation.type, "speech_metadata");
+      assert.match(annotation.style, /Breath: soft and airy/);
+      assert.equal(ttsCall.body.generation_config.speech_config[0].voice, "Sulafat");
+      assert.ok(annotation.style.length > 200, "the full style direction reaches the provider");
+    });
+
+    test("speech humanize:false skips the DSP and ElevenLabs without a key answers 503", async () => {
+      const raw = await vcall("/v1/audio/speech", { method: "POST", body: { input: "Raw take.", format: "json", humanize: false, voice: "Kore" } });
+      assert.equal(raw.response.status, 200);
+      assert.equal(raw.payload.humanized, false);
+      assert.equal(raw.response.headers.get("x-ocean-humanized"), "0");
+      if (!process.env.ELEVENLABS_API_KEY) {
+        const unauth = await vcall("/v1/audio/speech", { method: "POST", body: { input: "Lifelike.", engine: "elevenlabs" } });
+        assert.equal(unauth.response.status, 503);
+        assert.equal(unauth.payload.error.code, "voice_engine_not_configured");
+      }
+    });
+
+    test("POST /v1/audio/transcriptions transcribes base64 JSON and multipart audio", async () => {
+      const json = await vcall("/v1/audio/transcriptions", {
+        method: "POST",
+        body: { audio: "data:audio/wav;base64," + TEST_WAV.toString("base64"), language: "en-GB", prompt: "Ocean GAIA" },
+      });
+      assert.equal(json.response.status, 200);
+      assert.equal(json.payload.object, "ocean.transcription");
+      assert.equal(json.payload.text, "gemini mock answer");
+      assert.equal(json.payload.language, "en-GB");
+      assert.equal(json.payload.mime_type, "audio/wav");
+      const sent = geminiState.calls.filter((entry) => entry.path.endsWith(":generateContent")).at(-1);
+      assert.ok(sent.body.contents[0].parts.some((part) => part.inline_data && part.inline_data.mime_type === "audio/wav"));
+      assert.match(sent.body.contents[0].parts.find((part) => part.text).text, /VERBATIM/);
+
+      const form = new FormData();
+      form.append("file", new Blob([TEST_WAV], { type: "audio/wav" }), "clip.wav");
+      form.append("language", "en");
+      const response = await fetch("http://127.0.0.1:" + app._port + "/v1/audio/transcriptions", {
+        method: "POST", headers: { authorization: "Bearer " + voiceKey }, body: form,
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      const multipart = await response.json();
+      assert.equal(multipart.object, "ocean.transcription");
+      assert.equal(multipart.text, "gemini mock answer");
+
+      const bad = await vcall("/v1/audio/transcriptions", { method: "POST", body: { audio: TEST_WAV.toString("base64"), mime_type: "image/png" } });
+      assert.equal(bad.response.status, 415);
+      const missing = await vcall("/v1/audio/transcriptions", { method: "POST", body: {} });
+      assert.equal(missing.response.status, 400);
+    });
+
+    test("capabilities, OpenAPI and the Talk page surface the new voice controls", async () => {
+      const caps = await vcall("/v1/capabilities");
+      assert.equal(caps.payload.voice.voices, 30);
+      assert.equal(caps.payload.voice.humanize, true);
+      assert.ok(caps.payload.voice.presets.includes("friday"));
+      assert.ok(caps.payload.voice.presets.includes("whisper"));
+      assert.ok(caps.payload.voice.controls.includes("warmth"));
+      assert.ok(caps.payload.voice.engines.some((engine) => engine.id === "ocean" && engine.available));
+      assert.equal(caps.payload.voice.crisp_capture.live_meter, true);
+      assert.equal(caps.payload.generation.voices_endpoint, "GET /v1/voices");
+      assert.equal(caps.payload.generation.transcription_endpoint, "POST /v1/audio/transcriptions");
+
+      const spec = await vcall("/openapi.json", { key: null });
+      assert.ok(spec.payload.paths["/v1/voices"]);
+      assert.ok(spec.payload.paths["/v1/audio/transcriptions"]);
+      assert.ok(spec.payload.paths["/v1/audio/speech"].post.requestBody.content["application/json"].schema.properties.warmth);
+
+      const base = "http://127.0.0.1:" + app._port;
+      const talkHtml = await fetch(base + "/talk").then((response) => response.text());
+      for (const id of ["neural-voice", "emotion", "accent", "warmth", "presence", "breathiness", "energy", "articulation", "style", "humanize", "mic-device", "mic-gain", "mic-noise", "mic-echo", "crisp", "mic-level"]) {
+        assert.ok(talkHtml.includes('id="' + id + '"'), "talk.html has #" + id);
+      }
+      assert.match(talkHtml, /data-engine="neural"/);
+      assert.match(talkHtml, /data-preset="whisper"/);
+      const talkJs = await fetch(base + "/talk.js").then((response) => response.text());
+      assert.match(talkJs, /\/v1\/audio\/speech/);
+      assert.match(talkJs, /\/v1\/audio\/transcriptions/);
+      assert.match(talkJs, /noiseSuppression/);
+      assert.match(talkJs, /echoCancellation/);
+      assert.match(talkJs, /sampleRate: 48000/);
+      assert.match(talkJs, /MediaRecorder/);
+      assert.match(talkJs, /speechSynthesis/);
+      assert.match(talkJs, /data-engine/);
+      assert.match(talkJs, /loadCatalog/);
     });
   });
 

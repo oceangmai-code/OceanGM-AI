@@ -21,7 +21,43 @@
     "go longer only when he asks for detail. If something could genuinely hurt him, say it once in one line, then do as asked. " +
     "Use British spelling.";
 
-  var DEFAULT_SETTINGS = { voiceURI: "", rate: 1.0, pitch: 1.0, handsFree: false, speak: true, web: true };
+  var DEFAULT_SETTINGS = {
+    engine: "neural",
+    voiceURI: "",
+    neuralVoice: "Kore",
+    preset: "natural",
+    emotion: "warm",
+    accent: "neutral",
+    rate: 1.0,
+    pitch: 0,
+    warmth: 20,
+    presence: 15,
+    breathiness: 25,
+    energy: 55,
+    articulation: 60,
+    style: "",
+    humanize: true,
+    pauses: "natural",
+    handsFree: false,
+    speak: true,
+    web: true,
+    micDevice: "",
+    micNoise: true,
+    micEcho: true,
+    micGain: 1.0,
+    crisp: true
+  };
+
+  var FALLBACK_VOICES = [
+    "Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr",
+    "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
+    "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+    "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi",
+    "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"
+  ];
+  var FALLBACK_EMOTIONS = ["warm", "calm", "confident", "cheerful", "playful", "sultry", "empathetic", "serious", "excited", "deadpan"];
+  var FALLBACK_ACCENTS = ["neutral", "irish", "british", "london", "american", "australian", "scottish", "indian", "french"];
+  var catalog = { voices: [], presets: {}, emotions: [], accents: [], engines: [], loaded: false };
 
   var micBtn = $("mic");
   var orbBtn = $("orb-btn");
@@ -52,17 +88,17 @@
   /* ---------------- settings ---------------- */
 
   var settings = (function () {
-    var out = { voiceURI: DEFAULT_SETTINGS.voiceURI, rate: DEFAULT_SETTINGS.rate, pitch: DEFAULT_SETTINGS.pitch, handsFree: DEFAULT_SETTINGS.handsFree, speak: DEFAULT_SETTINGS.speak, web: DEFAULT_SETTINGS.web };
+    var out = {};
+    Object.keys(DEFAULT_SETTINGS).forEach(function (key) { out[key] = DEFAULT_SETTINGS[key]; });
     try {
       var raw = localStorage.getItem(VOICE_STORAGE);
       if (!raw) return out;
       var parsed = JSON.parse(raw);
-      if (typeof parsed.voiceURI === "string") out.voiceURI = parsed.voiceURI;
-      if (typeof parsed.rate === "number") out.rate = parsed.rate;
-      if (typeof parsed.pitch === "number") out.pitch = parsed.pitch;
-      if (typeof parsed.handsFree === "boolean") out.handsFree = parsed.handsFree;
-      if (typeof parsed.speak === "boolean") out.speak = parsed.speak;
-      if (typeof parsed.web === "boolean") out.web = parsed.web;
+      Object.keys(DEFAULT_SETTINGS).forEach(function (key) {
+        if (typeof parsed[key] === typeof DEFAULT_SETTINGS[key] && parsed[key] !== null) out[key] = parsed[key];
+      });
+      // Old builds stored pitch as a 1.0 multiplier; migrate that once.
+      if (parsed.pitch === 1 && parsed.warmth === undefined) out.pitch = 0;
     } catch (error) {}
     return out;
   })();
@@ -95,10 +131,102 @@
   var speechGeneration = 0;
   var speechUnlocked = false;
   var PRESETS = {
-    friday: { rate: 1.03, pitch: 1.06 },
-    jarvis: { rate: 0.94, pitch: 0.93 },
-    natural: { rate: 1.0, pitch: 1.0 }
+    friday: { voice: "Kore", emotion: "warm", accent: "irish", pace: 1.04, pitch: 0.5, warmth: 35, presence: 25, breathiness: 25, energy: 60, articulation: 65, style: "You are a trusted colleague who has known him for years: quick, unshockable, with a dry half-smile." },
+    jarvis: { voice: "Charon", emotion: "confident", accent: "british", pace: 0.95, pitch: -1.5, warmth: 20, presence: 15, breathiness: 10, energy: 40, articulation: 80, style: "Impeccably composed, lightly wry, every word placed with care. Never rushed." },
+    natural: { voice: "Kore", emotion: "warm", accent: "neutral", pace: 1.0, pitch: 0, warmth: 20, presence: 15, breathiness: 25, energy: 55, articulation: 60, style: "Speak as naturally as a person on a good phone line: small breaths, tiny pauses, real emphasis." },
+    nova: { voice: "Despina", emotion: "cheerful", accent: "american", pace: 1.03, pitch: 0.5, warmth: 10, presence: 40, breathiness: 20, energy: 65, articulation: 80, style: "A polished podcast host: bright, close-mic and engaging, with clean punchy sentence endings." },
+    whisper: { voice: "Achernar", emotion: "sultry", accent: "neutral", pace: 0.9, pitch: -0.5, warmth: 45, presence: 0, breathiness: 75, energy: 30, articulation: 50, style: "Almost a whisper, right beside his ear. Slow, humid and intimate, with real audible breaths." },
+    narrator: { voice: "Alnilam", emotion: "calm", accent: "british", pace: 0.94, pitch: -1, warmth: 35, presence: 10, breathiness: 15, energy: 45, articulation: 75, style: "An audiobook narrator: unhurried, resonant, letting sentences land before moving on." },
+    newsroom: { voice: "Autonoe", emotion: "serious", accent: "american", pace: 1.06, pitch: 0, warmth: 5, presence: 35, breathiness: 5, energy: 65, articulation: 90, style: "A network news anchor: authoritative, crisp and perfectly paced, no vocal fry." }
   };
+
+  /* ---------------- neural voice playback ---------------- */
+
+  var neural = { cache: new Map(), currentAudio: null, failedAt: 0 };
+
+  function neuralUsable() {
+    if (settings.engine === "device" || !apiKey) return false;
+    if (neural.failedAt && Date.now() - neural.failedAt < 20000) return false;
+    return true;
+  }
+
+  function voiceBody(text) {
+    return {
+      model: "ocean-voice",
+      input: text,
+      format: "wav",
+      voice: settings.neuralVoice || "Kore",
+      preset: settings.preset || undefined,
+      emotion: settings.emotion,
+      accent: settings.accent,
+      pace: clamp(settings.rate, 0.75, 1.35),
+      pitch: clamp(settings.pitch, -6, 6),
+      warmth: clamp(settings.warmth, -100, 100),
+      presence: clamp(settings.presence, -100, 100),
+      breathiness: clamp(settings.breathiness, 0, 100),
+      energy: clamp(settings.energy, 0, 100),
+      articulation: clamp(settings.articulation, 0, 100),
+      pauses: settings.pauses || "natural",
+      style: settings.style || "",
+      humanize: settings.humanize !== false
+    };
+  }
+
+  function speechKey(text) {
+    return JSON.stringify([text, voiceBody("")]);
+  }
+
+  function fetchNeural(text) {
+    var key = speechKey(text);
+    if (neural.cache.has(key)) return Promise.resolve(neural.cache.get(key));
+    return fetch("/v1/audio/speech", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + apiKey },
+      body: JSON.stringify(voiceBody(text))
+    }).then(function (response) {
+      if (!response.ok) {
+        return response.json().catch(function () { return {}; }).then(function (payload) {
+          throw new Error((payload && payload.error && payload.error.message) || ("speech HTTP " + response.status));
+        });
+      }
+      return response.blob();
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      if (neural.cache.size >= 24) {
+        var oldest = neural.cache.keys().next().value;
+        var stale = neural.cache.get(oldest);
+        neural.cache.delete(oldest);
+        if (stale) { try { URL.revokeObjectURL(stale); } catch (error) {} }
+      }
+      neural.cache.set(key, url);
+      return url;
+    });
+  }
+
+  function playNeural(text, generation) {
+    return fetchNeural(text).then(function (url) {
+      if (generation !== speechGeneration) return true;
+      return new Promise(function (resolve) {
+        var audio = new Audio(url);
+        neural.currentAudio = audio;
+        audio.preload = "auto";
+        try { audio.playbackRate = clamp(settings.rate, 0.5, 2); } catch (error) {}
+        if ("preservesPitch" in audio) audio.preservesPitch = true;
+        else if ("webkitPreservesPitch" in audio) audio.webkitPreservesPitch = true;
+        var settled = false;
+        function done(ok) {
+          if (settled) return;
+          settled = true;
+          if (neural.currentAudio === audio) neural.currentAudio = null;
+          resolve(ok);
+        }
+        audio.onplay = function () { setMood("speaking"); setCaption(text); };
+        audio.onended = function () { done(true); };
+        audio.onerror = function () { done(false); };
+        audio.play().catch(function () { done(false); });
+      });
+    }).catch(function () { return false; });
+  }
 
   var FEMALE = /(female|woman|samantha|victoria|karen|moira|tessa|fiona|serena|allison|ava|susan|zira|aria|jenny|michelle|sonia|natasha|hazel|libby|emma|olivia|amy|joanna|salli|kendra|ivy|ruth|danielle|nicky|kate|maya|nicole|paige|isabella|amelie)/i;
   var MALE = /(david|mark|george|daniel|alex|fred|tom|james|ryan|guy|arthur|oliver|male|matthew|brian|christopher|eric|steffan|liam|rishi|aaron|gordon|diego|jorge)/i;
@@ -191,39 +319,34 @@
     var clean = cleanSpeech(text);
     if (!clean || clean.length < 2 || isSignatureLine(clean)) return;
     speech.queue.push(clean);
+    // Warm the next line while the current one plays so replies stay snappy.
+    if (neuralUsable() && speech.queue.length <= 2) fetchNeural(clean).catch(function () {});
     pumpSpeech();
   }
 
-  function pumpSpeech() {
-    if (!synth || !settings.speak) return;
-    if (speech.speaking || !speech.queue.length) return;
-    var generation = speechGeneration;
-    var text = speech.queue.shift();
+  function speakDevice(text, generation, finish) {
+    if (!synth) { finish(); return; }
     var utterance = new SpeechSynthesisUtterance(text);
     var voice = pickVoice();
     if (voice) utterance.voice = voice;
     utterance.rate = clamp(settings.rate, 0.5, 2);
-    utterance.pitch = clamp(settings.pitch, 0.5, 2);
+    // Device voices take pitch as a 0.5-2 multiplier; map semitones onto it.
+    utterance.pitch = clamp(Math.pow(2, (Number(settings.pitch) || 0) / 12), 0.5, 2);
     utterance.volume = 1;
-    speech.speaking = true;
     currentUtterance = utterance;
     setMood("speaking");
     setCaption(text);
-    var settle = function () {
+    var settled = false;
+    function settle() {
+      if (settled) return;
+      settled = true;
+      if (currentUtterance === utterance) currentUtterance = null;
+      finish();
+    }
+    utterance.onend = function () {
       if (generation !== speechGeneration) return;
-      speech.speaking = false;
-      currentUtterance = null;
-      if (speech.queue.length) {
-        setTimeout(pumpSpeech, 35);
-        return;
-      }
-      if (!busy) {
-        setMood("idle");
-        setCaption("");
-        scheduleHandsFree();
-      }
+      settle();
     };
-    utterance.onend = settle;
     utterance.onerror = function (event) {
       if (event && (event.error === "interrupted" || event.error === "canceled")) return;
       settle();
@@ -236,12 +359,52 @@
     }
   }
 
+  function pumpSpeech() {
+    if (!settings.speak) return;
+    if (speech.speaking || !speech.queue.length) return;
+    var generation = speechGeneration;
+    var text = speech.queue.shift();
+    speech.speaking = true;
+    currentUtterance = null;
+    var finish = function () {
+      if (generation !== speechGeneration) return;
+      speech.speaking = false;
+      currentUtterance = null;
+      if (neural.currentAudio) { try { neural.currentAudio.pause(); } catch (error) {} neural.currentAudio = null; }
+      if (speech.queue.length) {
+        setTimeout(pumpSpeech, 35);
+        return;
+      }
+      if (!busy) {
+        setMood("idle");
+        setCaption("");
+        scheduleHandsFree();
+      }
+    };
+    if (neuralUsable()) {
+      if (mood !== "speaking") setMood("thinking");
+      setCaption("Synthesising…");
+      playNeural(text, generation).then(function (played) {
+        if (generation !== speechGeneration) return;
+        if (played) { finish(); return; }
+        neural.failedAt = Date.now();
+        speakDevice(text, generation, finish);
+      });
+      return;
+    }
+    speakDevice(text, generation, finish);
+  }
+
   function haltSpeech() {
     speechGeneration += 1;
     speech.queue = [];
     speech.speaking = false;
     speakBuffer = "";
     currentUtterance = null;
+    if (neural.currentAudio) {
+      try { neural.currentAudio.pause(); } catch (error) {}
+      neural.currentAudio = null;
+    }
     if (synth) { try { synth.cancel(); } catch (error) {} }
   }
 
@@ -277,25 +440,140 @@
   }
 
   function applyPreset(name) {
-    var preset = PRESETS[name];
+    var preset = (catalog.presets && catalog.presets[name]) || PRESETS[name];
     if (!preset) return;
-    settings.rate = preset.rate;
-    settings.pitch = preset.pitch;
+    settings.preset = name;
+    if (preset.voice) settings.neuralVoice = preset.voice;
+    if (preset.emotion) settings.emotion = preset.emotion;
+    if (preset.accent) settings.accent = preset.accent;
+    var pace = typeof preset.pace === "number" ? preset.pace : (typeof preset.rate === "number" ? preset.rate : settings.rate);
+    settings.rate = clamp(pace, 0.75, 1.35);
+    if (typeof preset.pitch === "number") settings.pitch = preset.pitch;
+    ["warmth", "presence", "breathiness", "energy", "articulation"].forEach(function (key) {
+      if (typeof preset[key] === "number") settings[key] = preset[key];
+    });
+    if (typeof preset.style === "string") settings.style = preset.style;
     saveSettings();
     syncVoiceControls();
     haltSpeech();
     enqueueSpeech("This is the voice you have given me. Say the word and I will adjust.");
   }
 
+  function markPreset(name) {
+    document.querySelectorAll("[data-preset]").forEach(function (button) {
+      button.classList.toggle("active", button.dataset.preset === name);
+    });
+  }
+
+  function renderCatalogControls() {
+    var voiceSelect = $("neural-voice");
+    if (voiceSelect) {
+      if (!voiceSelect.options.length) {
+        var voices = catalog.voices.length ? catalog.voices : FALLBACK_VOICES.map(function (id) { return { id: id, gender: "", tags: [] }; });
+        voices.forEach(function (voice) {
+          var option = document.createElement("option");
+          option.value = voice.id;
+          option.textContent = voice.id + (voice.tags && voice.tags.length ? " — " + voice.tags.join(", ") : "");
+          voiceSelect.appendChild(option);
+        });
+      }
+      voiceSelect.value = settings.neuralVoice || "Kore";
+      if (voiceSelect.value !== (settings.neuralVoice || "Kore") && voiceSelect.options.length) {
+        settings.neuralVoice = voiceSelect.options[0].value;
+        voiceSelect.value = settings.neuralVoice;
+      }
+    }
+    var genderEl = $("neural-voice-gender");
+    if (genderEl) {
+      var profile = catalog.voices.find(function (voice) { return voice.id === settings.neuralVoice; });
+      genderEl.textContent = profile ? (profile.gender === "f" ? "female" : profile.gender === "m" ? "male" : "") : "";
+    }
+    var emotionSelect = $("emotion");
+    if (emotionSelect) {
+      if (!emotionSelect.options.length) {
+        (catalog.emotions.length ? catalog.emotions : FALLBACK_EMOTIONS.map(function (id) { return { id: id, label: id.charAt(0).toUpperCase() + id.slice(1) }; })).forEach(function (item) {
+          var option = document.createElement("option");
+          option.value = item.id;
+          option.textContent = item.label || item.id;
+          emotionSelect.appendChild(option);
+        });
+      }
+      emotionSelect.value = settings.emotion || "warm";
+    }
+    var accentSelect = $("accent");
+    if (accentSelect) {
+      if (!accentSelect.options.length) {
+        (catalog.accents.length ? catalog.accents : FALLBACK_ACCENTS.map(function (id) { return { id: id, label: id.charAt(0).toUpperCase() + id.slice(1) }; })).forEach(function (item) {
+          var option = document.createElement("option");
+          option.value = item.id;
+          option.textContent = item.label || item.id;
+          accentSelect.appendChild(option);
+        });
+      }
+      accentSelect.value = settings.accent || "neutral";
+    }
+  }
+
+  async function loadCatalog() {
+    if (!apiKey) return;
+    try {
+      var response = await fetch("/v1/voices", { headers: { authorization: "Bearer " + apiKey } });
+      if (!response.ok) return;
+      var payload = await response.json();
+      catalog.voices = Array.isArray(payload.data) ? payload.data : [];
+      catalog.emotions = Array.isArray(payload.emotions) ? payload.emotions : [];
+      catalog.accents = Array.isArray(payload.accents) ? payload.accents : [];
+      catalog.engines = Array.isArray(payload.engines) ? payload.engines : [];
+      catalog.presets = {};
+      (payload.presets || []).forEach(function (preset) { catalog.presets[preset.id] = preset; });
+      catalog.loaded = true;
+      // Rebuild selects now that the real catalog is in.
+      ["neural-voice", "emotion", "accent"].forEach(function (id) { var node = $(id); if (node) node.innerHTML = ""; });
+      renderCatalogControls();
+      syncVoiceControls();
+    } catch (error) {}
+  }
+
+  var SLIDER_BINDINGS = [
+    { id: "rate", key: "rate", label: "rate-val", digits: 2 },
+    { id: "pitch", key: "pitch", label: "pitch-val", digits: 1 },
+    { id: "warmth", key: "warmth", label: "warmth-val", digits: 0 },
+    { id: "presence", key: "presence", label: "presence-val", digits: 0 },
+    { id: "breathiness", key: "breathiness", label: "breathiness-val", digits: 0 },
+    { id: "energy", key: "energy", label: "energy-val", digits: 0 },
+    { id: "articulation", key: "articulation", label: "articulation-val", digits: 0 }
+  ];
+
   function syncVoiceControls() {
-    var rate = $("rate");
-    var pitch = $("pitch");
-    if (rate) rate.value = settings.rate;
-    if (pitch) pitch.value = settings.pitch;
-    var rateVal = $("rate-val");
-    var pitchVal = $("pitch-val");
-    if (rateVal) rateVal.textContent = Number(settings.rate).toFixed(2);
-    if (pitchVal) pitchVal.textContent = Number(settings.pitch).toFixed(2);
+    renderCatalogControls();
+    SLIDER_BINDINGS.forEach(function (binding) {
+      var input = $(binding.id);
+      var label = $(binding.label);
+      if (input) input.value = settings[binding.key];
+      if (label) label.textContent = binding.key === "pitch"
+        ? (Number(settings.pitch) > 0 ? "+" : "") + Number(settings.pitch).toFixed(binding.digits)
+        : Number(settings[binding.key]).toFixed(binding.digits);
+    });
+    var styleInput = $("style");
+    if (styleInput) styleInput.value = settings.style || "";
+    var humanizeInput = $("humanize");
+    if (humanizeInput) humanizeInput.checked = settings.humanize !== false;
+    var micNoise = $("mic-noise");
+    if (micNoise) micNoise.checked = settings.micNoise !== false;
+    var micEcho = $("mic-echo");
+    if (micEcho) micEcho.checked = settings.micEcho !== false;
+    var micGain = $("mic-gain");
+    if (micGain) micGain.value = settings.micGain || 1;
+    var micGainVal = $("mic-gain-val");
+    if (micGainVal) micGainVal.textContent = Math.round((Number(settings.micGain) || 1) * 100) + "%";
+    var crisp = $("crisp");
+    if (crisp) crisp.checked = settings.crisp !== false;
+    var deviceField = $("device-voice-field");
+    if (deviceField) deviceField.hidden = settings.engine !== "device";
+    document.querySelectorAll("[data-engine]").forEach(function (button) {
+      button.classList.toggle("active", button.dataset.engine === (settings.engine || "neural"));
+    });
+    markPreset(settings.preset);
   }
 
   function unlockSpeech() {
@@ -325,38 +603,160 @@
     synth.onvoiceschanged = loadVoices;
   }
 
-  /* ---------------- meter ---------------- */
+  /* ---------------- crisp microphone ---------------- */
 
   var audioCtx = null;
   var analyser = null;
   var meterData = null;
   var meterStream = null;
+  var meterSource = null;
+  var meterGainNode = null;
+  var meterRaf = 0;
   var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  var recorder = null;
+  var recordChunks = [];
+  var recordingOnly = false;
+
+  function micConstraints() {
+    var audio = {
+      echoCancellation: settings.micEcho !== false,
+      noiseSuppression: settings.micNoise !== false,
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: 48000,
+      sampleSize: 16
+    };
+    if (settings.micDevice) audio.deviceId = { exact: settings.micDevice };
+    return { audio: audio };
+  }
 
   function startMeter() {
-    if (isIOS || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
     if (meterStream) return;
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    var ask = navigator.mediaDevices.getUserMedia(micConstraints()).catch(function () {
+      return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: settings.micEcho !== false, noiseSuppression: settings.micNoise !== false, autoGainControl: true } });
+    });
+    ask.then(function (stream) {
       meterStream = stream;
       var AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) return;
-      if (!audioCtx) audioCtx = new AudioContextClass();
-      if (audioCtx.state === "suspended") { try { audioCtx.resume(); } catch (error) {} }
-      var source = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 128;
-      meterData = new Uint8Array(analyser.fftSize);
-      source.connect(analyser);
+      if (AudioContextClass) {
+        if (!audioCtx) audioCtx = new AudioContextClass();
+        if (audioCtx.state === "suspended") { try { audioCtx.resume(); } catch (error) {} }
+        meterSource = audioCtx.createMediaStreamSource(stream);
+        meterGainNode = audioCtx.createGain();
+        meterGainNode.gain.value = clamp(settings.micGain, 0.5, 2);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.65;
+        meterData = new Uint8Array(analyser.fftSize);
+        meterSource.connect(meterGainNode);
+        meterGainNode.connect(analyser);
+        pumpMeter();
+      }
+      if (recognizing) startRecorder(stream);
     }).catch(function () {});
   }
 
+  function pumpMeter() {
+    cancelAnimationFrame(meterRaf);
+    var tick = function () {
+      if (!analyser || !meterData) return;
+      analyser.getByteTimeDomainData(meterData);
+      var sum = 0, peak = 0;
+      for (var i = 0; i < meterData.length; i++) {
+        var value = (meterData[i] - 128) / 128;
+        sum += value * value;
+        if (Math.abs(value) > peak) peak = Math.abs(value);
+      }
+      var rms = Math.sqrt(sum / meterData.length);
+      var level = Math.min(1, Math.max(rms * 3.2, peak * 0.5));
+      var bar = $("mic-level");
+      if (bar) bar.style.width = Math.round(level * 100) + "%";
+      meterRaf = requestAnimationFrame(tick);
+    };
+    meterRaf = requestAnimationFrame(tick);
+  }
+
+  function startRecorder(stream) {
+    if (settings.crisp === false || !window.MediaRecorder || recorder) return;
+    try {
+      var options = { audioBitsPerSecond: 128000 };
+      if (window.MediaRecorder.isTypeSupported) {
+        var types = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"];
+        for (var i = 0; i < types.length; i++) {
+          if (window.MediaRecorder.isTypeSupported(types[i])) { options.mimeType = types[i]; break; }
+        }
+      }
+      recorder = new MediaRecorder(stream, options);
+      recordChunks = [];
+      recorder.ondataavailable = function (event) { if (event.data && event.data.size) recordChunks.push(event.data); };
+      recorder.start();
+    } catch (error) { recorder = null; recordChunks = []; }
+  }
+
+  function takeRecording() {
+    var rec = recorder;
+    recorder = null;
+    if (!rec || rec.state === "inactive") { recordChunks = []; return Promise.resolve(null); }
+    return new Promise(function (resolve) {
+      var mime = rec.mimeType || "audio/webm";
+      rec.onstop = function () {
+        var blob = new Blob(recordChunks, { type: mime });
+        recordChunks = [];
+        resolve(blob.size > 1200 ? blob : null);
+      };
+      try { rec.stop(); } catch (error) { resolve(null); }
+    });
+  }
+
+  async function transcribeRecording(blob) {
+    try {
+      var form = new FormData();
+      form.append("file", blob, "voice-clip.webm");
+      form.append("language", navigator.language || "");
+      var response = await fetch("/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { authorization: "Bearer " + apiKey },
+        body: form
+      });
+      if (!response.ok) return "";
+      var payload = await response.json().catch(function () { return {}; });
+      return String(payload.text || "").trim();
+    } catch (error) { return ""; }
+  }
+
   function stopMeter() {
+    cancelAnimationFrame(meterRaf);
     if (meterStream) {
       try { meterStream.getTracks().forEach(function (track) { track.stop(); }); } catch (error) {}
     }
     meterStream = null;
     analyser = null;
     meterData = null;
+    meterSource = null;
+    meterGainNode = null;
+    var bar = $("mic-level");
+    if (bar) bar.style.width = "0%";
+  }
+
+  function loadMicDevices() {
+    var select = $("mic-device");
+    if (!select || !navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    navigator.mediaDevices.enumerateDevices().then(function (devices) {
+      var inputs = devices.filter(function (device) { return device.kind === "audioinput"; });
+      select.innerHTML = '<option value="">Automatic</option>';
+      inputs.forEach(function (device, index) {
+        var option = document.createElement("option");
+        option.value = device.deviceId;
+        option.textContent = device.label || ("Microphone " + (index + 1));
+        select.appendChild(option);
+      });
+      select.value = settings.micDevice || "";
+      var note = $("mic-note");
+      if (note) note.textContent = inputs.length
+        ? inputs.length + " input" + (inputs.length === 1 ? "" : "s") + " found · 48 kHz mono with echo cancellation, noise suppression and auto gain."
+        : "No microphone reported yet; tap the orb once to grant access.";
+    }).catch(function () {});
   }
 
   /* ---------------- speech recognition ---------------- */
@@ -372,11 +772,20 @@
   }
 
   function startListening() {
+    if (recognizing) return;
     if (!SpeechRecognitionClass) {
+      if (settings.crisp !== false && navigator.mediaDevices && window.MediaRecorder) {
+        recognizing = true;
+        recordingOnly = true;
+        micBtn.classList.add("live");
+        setMood("listening");
+        setCaption("Recording · tap again when you finish", "interim");
+        startMeter();
+        return;
+      }
       toast("This browser cannot listen. Type to her instead.");
       return;
     }
-    if (recognizing) return;
     haltSpeech();
     if (abort) { try { abort.abort(); } catch (error) {} }
     clearTimeout(handsfreeTimer);
@@ -413,12 +822,22 @@
     recog.onend = function () {
       recognizing = false;
       micBtn.classList.remove("live");
-      stopMeter();
       var text = heard.trim();
       heard = "";
+      var recording = settings.crisp !== false ? takeRecording() : Promise.resolve(null);
+      stopMeter();
       if (text) {
         setCaption("");
         ask(text);
+        return;
+      }
+      if (apiKey && settings.crisp !== false) {
+        setMood("thinking");
+        setCaption("Transcribing…", "interim");
+        recording.then(function (blob) { return blob ? transcribeRecording(blob) : ""; }).then(function (transcript) {
+          if (transcript) { setCaption(""); ask(transcript); }
+          else { setMood("idle"); setCaption(""); }
+        });
       } else {
         setMood("idle");
         setCaption("");
@@ -435,6 +854,20 @@
   }
 
   function stopListening() {
+    if (recordingOnly) {
+      recordingOnly = false;
+      recognizing = false;
+      micBtn.classList.remove("live");
+      setMood("thinking");
+      setCaption("Transcribing…", "interim");
+      var recording = takeRecording();
+      stopMeter();
+      recording.then(function (blob) { return blob && apiKey ? transcribeRecording(blob) : ""; }).then(function (transcript) {
+        if (transcript) { setCaption(""); ask(transcript); }
+        else { setMood("idle"); setCaption(""); toast("Heard nothing. Tap the orb and go again."); }
+      });
+      return;
+    }
     if (recog) { try { recog.stop(); } catch (error) {} }
   }
 
@@ -1115,6 +1548,7 @@
       try { localStorage.setItem(KEY_STORAGE, value); } catch (error) {}
       gateEl.hidden = true;
       toast("Connected. Tap the orb and talk.");
+      loadCatalog();
     } catch (error) {
       $("gate-error").textContent = error && error.message ? error.message : "Could not connect.";
     } finally {
@@ -1173,7 +1607,9 @@
 
   function openSheet() {
     sheetEl.hidden = false;
-    $("voice").focus();
+    loadMicDevices();
+    var focusTarget = settings.engine === "device" ? $("voice") : $("neural-voice");
+    if (focusTarget) focusTarget.focus();
   }
   function closeSheet() {
     sheetEl.hidden = true;
@@ -1191,25 +1627,97 @@
     if (settings.speak) enqueueSpeech("This is the voice you have given me.");
   });
 
+  $("neural-voice").addEventListener("change", function (event) {
+    settings.neuralVoice = event.target.value;
+    settings.preset = "";
+    saveSettings();
+    syncVoiceControls();
+    haltSpeech();
+    if (settings.speak) enqueueSpeech("This is the voice you have given me.");
+  });
+
+  $("emotion").addEventListener("change", function (event) {
+    settings.emotion = event.target.value;
+    settings.preset = "";
+    saveSettings();
+    syncVoiceControls();
+  });
+
+  $("accent").addEventListener("change", function (event) {
+    settings.accent = event.target.value;
+    settings.preset = "";
+    saveSettings();
+    syncVoiceControls();
+  });
+
+  $("style").addEventListener("input", function (event) {
+    settings.style = event.target.value;
+    settings.preset = "";
+    saveSettings();
+  });
+
+  $("humanize").addEventListener("change", function (event) {
+    settings.humanize = event.target.checked;
+    saveSettings();
+  });
+
+  document.querySelectorAll("[data-engine]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      settings.engine = button.dataset.engine;
+      saveSettings();
+      syncVoiceControls();
+      haltSpeech();
+      toast(settings.engine === "device" ? "Device voice selected." : "Ocean Neural selected.");
+      if (settings.speak) enqueueSpeech("This is the voice you have given me. Say the word and I will adjust.");
+    });
+  });
+
   document.querySelectorAll("[data-preset]").forEach(function (button) {
     button.addEventListener("click", function () {
-      document.querySelectorAll("[data-preset]").forEach(function (other) { other.classList.remove("active"); });
-      button.classList.add("active");
       applyPreset(button.dataset.preset);
     });
   });
 
-  $("rate").addEventListener("input", function (event) {
-    settings.rate = Number(event.target.value);
-    $("rate-val").textContent = settings.rate.toFixed(2);
-    document.querySelectorAll("[data-preset]").forEach(function (other) { other.classList.remove("active"); });
+  SLIDER_BINDINGS.forEach(function (binding) {
+    var input = $(binding.id);
+    if (!input) return;
+    input.addEventListener("input", function (event) {
+      settings[binding.key] = Number(event.target.value);
+      settings.preset = "";
+      var label = $(binding.label);
+      if (label) label.textContent = binding.key === "pitch"
+        ? (settings.pitch > 0 ? "+" : "") + settings.pitch.toFixed(binding.digits)
+        : Number(settings[binding.key]).toFixed(binding.digits);
+      markPreset("");
+      saveSettings();
+    });
+  });
+
+  $("mic-noise").addEventListener("change", function (event) {
+    settings.micNoise = event.target.checked;
     saveSettings();
   });
 
-  $("pitch").addEventListener("input", function (event) {
-    settings.pitch = Number(event.target.value);
-    $("pitch-val").textContent = settings.pitch.toFixed(2);
-    document.querySelectorAll("[data-preset]").forEach(function (other) { other.classList.remove("active"); });
+  $("mic-echo").addEventListener("change", function (event) {
+    settings.micEcho = event.target.checked;
+    saveSettings();
+  });
+
+  $("mic-gain").addEventListener("input", function (event) {
+    settings.micGain = Number(event.target.value);
+    var label = $("mic-gain-val");
+    if (label) label.textContent = Math.round(settings.micGain * 100) + "%";
+    if (meterGainNode) meterGainNode.gain.value = clamp(settings.micGain, 0.5, 2);
+    saveSettings();
+  });
+
+  $("mic-device").addEventListener("change", function (event) {
+    settings.micDevice = event.target.value;
+    saveSettings();
+  });
+
+  $("crisp").addEventListener("change", function (event) {
+    settings.crisp = event.target.checked;
     saveSettings();
   });
 
@@ -1234,12 +1742,12 @@
   });
 
   $("test-voice").addEventListener("click", function () {
-    if (!voices.length) { toast("This device reports no speech voices."); return; }
+    if (settings.engine === "device" && !voices.length) { toast("This device reports no speech voices."); return; }
     haltSpeech();
     settings.speak = true;
     $("speak").checked = true;
     saveSettings();
-    enqueueSpeech("Hello Ashton. This is the voice you have given me. I can go faster, slower, higher or lower, and I never sleep.");
+    enqueueSpeech("Hello Ashton. This is the voice you have given me. Listen to the warmth, the breath, the timing. Say the word and I will reshape it.");
   });
 
   $("clear-chat").addEventListener("click", function () {
@@ -1257,11 +1765,20 @@
     $("speak").checked = !!settings.speak;
     modelEl.value = model;
     intellectEl.value = intellect;
-    if (typeof $("sheet-note") !== "undefined") {
-      var voice = pickVoice();
-      $("sheet-note").textContent = voice
-        ? "Using " + voice.name + " (" + voice.lang + "). Voices come from this device, not from the server."
-        : "This device reports no speech voices. Captions still work.";
+    var note = $("sheet-note");
+    if (note) {
+      if (settings.engine === "device") {
+        var voice = pickVoice();
+        note.textContent = voice
+          ? "Device voice: " + voice.name + " (" + voice.lang + "). Spoken entirely on this phone."
+          : "This device reports no speech voices. Switch to Ocean Neural or keep captions on.";
+      } else {
+        note.textContent = "Ocean Neural: " + (settings.neuralVoice || "Kore")
+          + (settings.preset ? " · " + settings.preset : " · custom")
+          + " · " + (settings.emotion || "warm") + " · " + (settings.accent || "neutral")
+          + " · " + (settings.humanize !== false ? "humanized" : "raw")
+          + ". Fallback: device voice if the server cannot be reached.";
+      }
     }
   }
 
@@ -1295,13 +1812,14 @@
     intellect = localStorage.getItem(INTELLECT_STORAGE) || "auto";
     fillVoiceSelect();
     syncControls();
+    loadCatalog();
     sizeCanvas();
     requestAnimationFrame(frame);
     setMood("idle");
     greet();
     if (!apiKey) showGate("");
-    if (!synth) toast("This browser has no speech engine, so Ocean answers in text here.");
-    else if (!SpeechRecognitionClass) toast("This browser cannot listen. Type to Ocean and she will still answer out loud.");
+    if (!synth && settings.engine === "device") toast("This browser has no speech engine, so switch to Ocean Neural or keep captions on.");
+    else if (!SpeechRecognitionClass && !(settings.crisp !== false && window.MediaRecorder)) toast("This browser cannot listen. Type to Ocean and she will still answer out loud.");
   }
 
   boot();

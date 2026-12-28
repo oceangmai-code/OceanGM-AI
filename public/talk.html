@@ -15,12 +15,12 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <script src="/theme.js?v=20261227b"></script>
-  <script src="/markdown.js?v=20261227b"></script>
-  <link rel="stylesheet" href="/talk.css?v=20261227b">
-  <link rel="stylesheet" href="/ocean.css?v=20261227b">
-  <link rel="stylesheet" href="/shell.css?v=20261227b">
-  <script src="/shell.js?v=20261227b" defer></script>
+  <script src="/theme.js?v=20261228a"></script>
+  <script src="/markdown.js?v=20261228a"></script>
+  <link rel="stylesheet" href="/talk.css?v=20261228a">
+  <link rel="stylesheet" href="/ocean.css?v=20261228a">
+  <link rel="stylesheet" href="/shell.css?v=20261228a">
+  <script src="/shell.js?v=20261228a" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#log">Skip to the conversation</a>
@@ -127,26 +127,113 @@
     </header>
     <div class="sheet-body">
       <div class="field">
+        <span>Voice engine</span>
+        <div class="voice-presets" role="group" aria-label="Voice engine">
+          <button type="button" class="preset engine-btn active" data-engine="neural">Ocean Neural</button>
+          <button type="button" class="preset engine-btn" data-engine="device">Device</button>
+        </div>
+        <small class="preset-note" id="engine-note">Ocean Neural speaks with the 30 studio voices on the server, styled in real time. Device uses this phone's own voice.</small>
+      </div>
+
+      <section class="field voice-block" id="neural-block">
         <span>Voice character</span>
         <div class="voice-presets" role="group" aria-label="Voice character">
           <button type="button" class="preset" data-preset="friday">F.R.I.D.A.Y.</button>
           <button type="button" class="preset" data-preset="jarvis">J.A.R.V.I.S.</button>
           <button type="button" class="preset" data-preset="natural">Natural</button>
+          <button type="button" class="preset" data-preset="nova">Nova</button>
+          <button type="button" class="preset" data-preset="whisper">Whisper</button>
+          <button type="button" class="preset" data-preset="narrator">Narrator</button>
+          <button type="button" class="preset" data-preset="newsroom">Newsroom</button>
         </div>
-        <small class="preset-note">F.R.I.D.A.Y. is warm and quick. J.A.R.V.I.S. is lower and calmer.</small>
-      </div>
+        <small class="preset-note" id="preset-note">F.R.I.D.A.Y. is warm and quick. J.A.R.V.I.S. is lower and calmer.</small>
+      </section>
+
       <label class="field">
-        <span>Voice</span>
+        <span>Neural voice <b id="neural-voice-gender"></b></span>
+        <select id="neural-voice"></select>
+      </label>
+      <label class="field" id="device-voice-field" hidden>
+        <span>Device voice</span>
         <select id="voice"></select>
       </label>
+
+      <div class="voice-grid">
+        <label class="field">
+          <span>Emotion</span>
+          <select id="emotion"></select>
+        </label>
+        <label class="field">
+          <span>Accent</span>
+          <select id="accent"></select>
+        </label>
+      </div>
+
       <label class="field">
-        <span>Speed <b id="rate-val">1.00</b></span>
-        <input id="rate" type="range" min="0.6" max="1.6" step="0.02" value="1">
+        <span>Pace <b id="rate-val">1.00</b></span>
+        <input id="rate" type="range" min="0.75" max="1.35" step="0.01" value="1">
       </label>
       <label class="field">
-        <span>Pitch <b id="pitch-val">1.00</b></span>
-        <input id="pitch" type="range" min="0.6" max="1.6" step="0.02" value="1">
+        <span>Pitch <b id="pitch-val">0.0</b></span>
+        <input id="pitch" type="range" min="-6" max="6" step="0.5" value="0">
       </label>
+      <label class="field">
+        <span>Warmth <b id="warmth-val">20</b></span>
+        <input id="warmth" type="range" min="-100" max="100" step="1" value="20">
+      </label>
+      <label class="field">
+        <span>Presence <b id="presence-val">15</b></span>
+        <input id="presence" type="range" min="-100" max="100" step="1" value="15">
+      </label>
+      <label class="field">
+        <span>Breathiness <b id="breathiness-val">25</b></span>
+        <input id="breathiness" type="range" min="0" max="100" step="1" value="25">
+      </label>
+      <label class="field">
+        <span>Energy <b id="energy-val">55</b></span>
+        <input id="energy" type="range" min="0" max="100" step="1" value="55">
+      </label>
+      <label class="field">
+        <span>Articulation <b id="articulation-val">60</b></span>
+        <input id="articulation" type="range" min="0" max="100" step="1" value="60">
+      </label>
+      <label class="field">
+        <span>Style direction</span>
+        <input id="style" class="text-input" type="text" maxlength="240" placeholder="e.g. dry wit, close-mic, unhurried">
+      </label>
+      <label class="switch">
+        <span>Humanize the audio<small>Studio polish on every reply: warmth, presence, compression, fades, loudness</small></span>
+        <input id="humanize" type="checkbox" checked>
+      </label>
+
+      <section class="field voice-block">
+        <span>Crisp microphone</span>
+        <div class="voice-grid">
+          <label class="field">
+            <span>Input device</span>
+            <select id="mic-device"><option value="">Automatic</option></select>
+          </label>
+          <label class="field">
+            <span>Input gain <b id="mic-gain-val">100%</b></span>
+            <input id="mic-gain" type="range" min="0.5" max="2" step="0.05" value="1">
+          </label>
+        </div>
+        <div class="mic-meter" aria-hidden="true"><i id="mic-level"></i></div>
+        <small class="preset-note" id="mic-note">48 kHz mono capture with echo cancellation, noise suppression and auto gain, plus a live input meter.</small>
+      </section>
+      <label class="switch">
+        <span>Noise suppression<small>Cut fans and background hiss before they reach the recognizer</small></span>
+        <input id="mic-noise" type="checkbox" checked>
+      </label>
+      <label class="switch">
+        <span>Echo cancellation<small>Stop her own voice feeding back into the mic</small></span>
+        <input id="mic-echo" type="checkbox" checked>
+      </label>
+      <label class="switch">
+        <span>Crisp transcript fallback<small>If live captions miss it, send the recording to Ocean's studio transcriber</small></span>
+        <input id="crisp" type="checkbox" checked>
+      </label>
+
       <label class="field">
         <span>Thinking</span>
         <select id="intellect">
@@ -180,7 +267,7 @@
 
 <div class="toast" id="toast" role="status"></div>
 
-<script src="/talk.js?v=20261227b"></script>
+<script src="/talk.js?v=20261228a"></script>
 </body>
 </html>
 

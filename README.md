@@ -234,6 +234,23 @@ Every alias falls through an ordered chain. You can override the chain per reque
 
 Any raw upstream model id also works: `gemini-4-carbon`, `superbot`, `claude-sonnet-5-5`, `gpt-6.2-astra`, and so on. The relay catalog is merged into `GET /v1/models`.
 
+## Voice Studio
+
+The voice layer is state-of-the-art: 30 neural Gemini voices, a prosody compiler that turns simple tweaks into performance direction, a WAV humanizer, crisp transcription and an optional ElevenLabs v3 tier.
+
+- `GET /v1/voices` — the 30 voice profiles with character notes, 7 presets (`friday`, `jarvis`, `natural`, `nova`, `whisper`, `narrator`, `newsroom`), slider controls, emotions, accents and which engines are live.
+- `POST /v1/audio/speech` — every control is optional: `preset`, `voice`, `emotion`, `accent`, `pace` (0.75–1.35), `pitch` (–6…+6 semitones), `warmth` and `presence` (–100…100), `breathiness`, `energy`, `articulation` (0–100), `pauses`, `style`, `humanize` (default true) and `engine`. Response headers carry `x-ocean-voice`, `x-ocean-engine`, `x-ocean-preset` and `x-ocean-humanized`.
+- `POST /v1/audio/transcriptions` — verbatim, punctuated transcript from a multipart `file`, raw audio bytes, base64 JSON or an upload `file_id`.
+- **Talk** (`/talk`) speaks with Ocean Neural by default: 7 voice characters, emotion and accent pickers, seven sliders, a style direction box and a humanize switch. If the server cannot be reached it falls back to the device voice automatically.
+- **Crisp microphone** — 48 kHz mono capture with echo cancellation, noise suppression, auto gain, device picker, input gain and a live level meter. If live captions miss the utterance, the recording goes to `/v1/audio/transcriptions` automatically; browsers without speech recognition record-and-transcribe with a tap.
+- **Most lifelike tier** — set `ELEVENLABS_API_KEY` in the environment to unlock ElevenLabs v3 (`"engine": "elevenlabs"` or `model: "ocean-voice-lifelike"`). The same voice choice maps onto the matching ElevenLabs stable.
+
+```bash
+curl https://oceangm-ai.onrender.com/v1/audio/speech \
+  -H "Authorization: Bearer $OCEAN_KEY" -H "Content-Type: application/json" \
+  -d '{"input":"Good evening, Ashton.","preset":"friday","emotion":"warm","accent":"irish","warmth":35,"breathiness":40,"humanize":true,"format":"json"}'
+```
+
 ## Images in chat, thought process and links
 
 **Images in any chat.** Ask for a picture in ordinary words, for example `"Generate an image of a lighthouse at sunset, 16:9"`. The chat request stays a normal chat request; Ocean generates the image alongside the answer.
