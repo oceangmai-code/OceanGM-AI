@@ -546,6 +546,14 @@ export class FileStore {
       return { type: "image_url", image_url: { url: "data:" + meta.mime + ";base64," + base64 }, mediaBytes: buffer.length };
     }
     if (meta.kind === "audio") {
+      if (meta.mime === "audio/midi" || meta.mime === "audio/x-midi") {
+        return {
+          type: "text",
+          text:
+            'The user attached a standard MIDI file named "' + meta.filename + '" (' + (meta.bytes || buffer.length) + " bytes). " +
+            "It stores notes, tempo and instruments as symbolic MIDI data, not waveform audio. Treat it as sheet music to describe or arrange; do not claim to have listened to a recording.",
+        };
+      }
       return { type: "input_audio", input_audio: { data: base64, format: audioFormat(meta.mime) }, mediaBytes: buffer.length };
     }
     return {
@@ -626,6 +634,9 @@ export class FileStore {
         return { part: { type: "image_url", image_url: { url: "data:" + meta.mime + ";base64," + base64 } }, mediaBytes: parsed.buffer.length };
       }
       if (info.kind === "audio") {
+        if (info.mime === "audio/midi" || info.mime === "audio/x-midi") {
+          return { part: textPart(meta, "Standard MIDI file: symbolic note data, not waveform audio."), mediaBytes: 0 };
+        }
         return { part: { type: "input_audio", input_audio: { data: base64, format: audioFormat(meta.mime) } }, mediaBytes: parsed.buffer.length };
       }
       return {

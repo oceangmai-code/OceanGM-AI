@@ -24,6 +24,7 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
       { name: "Agent" },
       { name: "Account" },
       { name: "Rewards" },
+      { name: "Chats" },
       { name: "Mail" },
       { name: "Billing" },
       { name: "Admin" },
@@ -977,12 +978,90 @@ export function openApiSpec({ baseUrl = "http://localhost:3000" } = {}) {
         get: {
           tags: ["Generate"],
           summary: "List generated media and files",
+          description: "Everything this key generated, newest first: images, video, voice, music (hosted and composed WAV/MIDI) and documents. Each item carries a signed url and download_url.",
           operationId: "listCreations",
           parameters: [
             { name: "limit", in: "query", schema: { type: "integer", default: 24, maximum: 100 } },
             { name: "kind", in: "query", schema: { type: "string", enum: ["image", "video", "audio", "pdf", "text", "office"] } },
           ],
           responses: { 200: { description: "Everything this key generated, newest first." } },
+        },
+      },
+      "/v1/chats": {
+        get: {
+          tags: ["Chats"],
+          summary: "List saved chats",
+          description: "Saved conversations for this key, pinned first then most recently updated. Each summary carries id, title, preview, message_count, pinned, surface and timestamps.",
+          operationId: "listChats",
+          parameters: [
+            { name: "q", in: "query", schema: { type: "string" }, description: "Search titles and message text" },
+            { name: "surface", in: "query", schema: { type: "string", enum: ["playground", "talk"] } },
+            { name: "limit", in: "query", schema: { type: "integer", default: 60, maximum: 200 } },
+          ],
+          responses: { 200: { description: "Chat summaries, pinned first." } },
+        },
+        post: {
+          tags: ["Chats"],
+          summary: "Save a new chat",
+          description: "Creates a chat from { title?, messages?, model?, surface? }. Without a title it is derived from the first user message.",
+          operationId: "createChat",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    model: { type: "string" },
+                    surface: { type: "string", enum: ["playground", "talk"] },
+                    pinned: { type: "boolean" },
+                    messages: { type: "array", items: { type: "object", properties: { role: { type: "string" }, content: { type: "string" } } } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: "The saved chat with its messages." } },
+        },
+      },
+      "/v1/chats/{id}": {
+        get: {
+          tags: ["Chats"],
+          summary: "Read a saved chat",
+          operationId: "getChat",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "The full chat." }, 404: { description: "No chat with that id for this key." } },
+        },
+        patch: {
+          tags: ["Chats"],
+          summary: "Update a saved chat: rename, pin, or replace its messages",
+          operationId: "updateChat",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    pinned: { type: "boolean" },
+                    model: { type: "string" },
+                    messages: { type: "array", items: { type: "object" } },
+                  },
+                },
+              },
+            },
+          },
+          responses: { 200: { description: "The updated chat." }, 404: { description: "No chat with that id for this key." } },
+        },
+        delete: {
+          tags: ["Chats"],
+          summary: "Delete a saved chat",
+          operationId: "deleteChat",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { 200: { description: "Deleted." }, 404: { description: "No chat with that id for this key." } },
         },
       },
       "/v1/feedback": {

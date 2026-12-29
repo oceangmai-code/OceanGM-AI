@@ -21,6 +21,7 @@ import {
 import { ResponseCache } from "./cache.mjs";
 import { KeyStore, publicKey } from "./keys.mjs";
 import { SessionStore } from "./sessions.mjs";
+import { ChatStore, MAX_CHATS_PER_KEY, publicChat } from "./chats.mjs";
 import { ROLE_LEVELS, ROLE_PERMISSIONS, normalizeRole, roleLabel } from "./roles.mjs";
 import { Semaphore, SlidingWindowLimiter } from "./ratelimit.mjs";
 import { createProviders, usable } from "./providers/index.mjs";
@@ -153,6 +154,7 @@ class App {
     this.waitlist = new WaitlistStore(path.join(this.config._dir, "waitlist.ndjson"));
     this.grants = new GrantStore(path.join(this.config._dir, "device-grants.json"));
     this.mail = new MailStore(this.config._dir);
+    this.chats = new ChatStore(path.join(this.config._dir, "chats"));
     this.musicEngineStatus = { last_engine: null, last_fallback_reason: null, last_fallback_at: null, last_success_at: null };
     this.routes = this.buildRoutes();
   }
@@ -167,6 +169,7 @@ class App {
     await this.waitlist.init();
     await this.grants.init();
     await this.mail.init();
+    await this.chats.init();
     this.refreshCatalogs().catch((error) => log("warn", "catalog refresh failed", { error: error.message }));
     return this;
   }
@@ -207,6 +210,8 @@ class App {
       post("/v1/agent", this.agentRoute), get("/v1/agent/files", this.agentFiles), get("/v1/agent/file", this.agentFile), del("/v1/agent/file", this.agentFileDelete),
       post("/v1/videos/generations", this.startVideo), get("/v1/videos", this.listVideos), get("/v1/videos/:id", this.getVideo),
       post("/v1/muse", this.muse), get("/v1/creations", this.listCreations), get("/v1/plans", this.plans),
+      get("/v1/chats", this.listChats), post("/v1/chats", this.createChat), get("/v1/chats/:id", this.getChat),
+      patch("/v1/chats/:id", this.updateChat), del("/v1/chats/:id", this.deleteChat),
       post("/v1/waitlist", this.waitlistJoin, { body: true }), post("/v1/checkout", this.checkout, { body: true }),
       post("/v1/feedback", this.feedback), get("/v1/rewards", this.rewardStats), get("/v1/rewards/dataset", this.rewardDataset),
       get("/v1/device/capabilities", this.deviceCapabilities), get("/v1/device/grants", this.deviceGrants),
@@ -2532,6 +2537,7 @@ class App {
         file_id: audioMeta.id,
         url: this.mediaUrl(audioMeta, publicBaseUrl(ctx.req)),
         mime: audio.mime,
+        bytes: audioMeta.bytes,
         seconds: audio.seconds,
         bpm: audio.bpm,
         key: audio.key,
@@ -3261,13 +3267,61 @@ class App {
     return (await this.completeTextMeta(ctx, options)).text;
   }
 
+  /* ---------------- saved chats ---------------- */
+  async listChats(ctx) {
+    const q = String(ctx.url.searchParams.get("q") || "").slice(0, 120);
+    const surface = String(ctx.url.searchParams.get("surface") || "").slice(0, 24);
+    const limitParam = ctx.url.searchParams.get("limit");
+    // Number(null) is 0, so an absent limit must take the default, not clamp to 1.
+    const limit = limitParam == null || limitParam === "" ? 60 : clampInt(limitParam, 1, 200, 60);
+    const data = await this.chats.list(ctx.record.id, { q, limit, surface });
+    sendJson(ctx.res, 200, { object: "list", data, has_more: false });
+  }
+
+  async createChat(ctx) {
+    const chat = await this.chats.create(ctx.record.id, ctx.body || {});
+    sendJson(ctx.res, 201, publicChat(chat));
+  }
+
+  async getChat(ctx, params) {
+    const chat = await this.chats.get(ctx.record.id, String(params.id || ""));
+    if (!chat) throw new HttpError(404, "No saved chat with that id.", { code: "chat_not_found", param: "id" });
+    sendJson(ctx.res, 200, publicChat(chat));
+  }
+
+  async updateChat(ctx, params) {
+    const body = ctx.body || {};
+    const patch = {};
+    if (body.title !== undefined) patch.title = body.title;
+    if (body.pinned !== undefined) patch.pinned = Boolean(body.pinned);
+    if (body.model !== undefined) patch.model = body.model;
+    if (body.messages !== undefined) {
+      if (!Array.isArray(body.messages)) {
+        throw new HttpError(400, "messages must be an array of chat messages.", { code: "invalid_messages", param: "messages" });
+      }
+      patch.messages = body.messages;
+    }
+    const chat = await this.chats.update(ctx.record.id, String(params.id || ""), patch);
+    if (!chat) throw new HttpError(404, "No saved chat with that id.", { code: "chat_not_found", param: "id" });
+    sendJson(ctx.res, 200, publicChat(chat));
+  }
+
+  async deleteChat(ctx, params) {
+    const removed = await this.chats.remove(ctx.record.id, String(params.id || ""));
+    if (!removed) throw new HttpError(404, "No saved chat with that id.", { code: "chat_not_found", param: "id" });
+    sendJson(ctx.res, 200, { id: String(params.id || ""), object: "ocean.chat.deleted", deleted: true });
+  }
+
   async listCreations(ctx) {
     const limit = clampInt(ctx.url.searchParams.get("limit"), 1, 100, 24);
     const kind = ctx.url.searchParams.get("kind");
     const base = publicBaseUrl(ctx.req);
     const data = this.files
       .list(ctx.record)
-      .filter((meta) => String(meta.purpose || "").startsWith("generated"))
+      .filter((meta) => {
+        const purpose = String(meta.purpose || "");
+        return purpose.startsWith("generated") || purpose === "composition";
+      })
       .filter((meta) => !kind || meta.kind === kind)
       .slice(0, limit)
       .map((meta) => ({
@@ -3424,17 +3478,22 @@ class App {
       mime = type;
     }
     const meta = await this.files.put({ buffer, filename, mime, purpose, owner: ctx.record.id });
-    sendJson(ctx.res, 201, publicFile(meta));
+    sendJson(ctx.res, 201, { ...publicFile(meta), url: this.mediaUrl(meta, publicBaseUrl(ctx.req)) });
   }
 
   async listFiles(ctx) {
-    const data = this.files.list(ctx.record).map(publicFile);
+    const base = publicBaseUrl(ctx.req);
+    const data = this.files.list(ctx.record).map((meta) => ({
+      ...publicFile(meta),
+      url: this.mediaUrl(meta, base),
+      download_url: this.mediaUrl(meta, base),
+    }));
     sendJson(ctx.res, 200, { object: "list", data, has_more: false });
   }
 
   async getFile(ctx, params) {
     const meta = this.files.require(params.id, ctx.record);
-    sendJson(ctx.res, 200, publicFile(meta));
+    sendJson(ctx.res, 200, { ...publicFile(meta), url: this.mediaUrl(meta, publicBaseUrl(ctx.req)) });
   }
 
   async fileContent(ctx, params) {
@@ -3552,6 +3611,20 @@ class App {
         page: "/mail",
         endpoints: ["GET /v1/mail/status", "GET /v1/mail/inbox", "GET /v1/mail/message?uid=", "POST /v1/mail/send", "GET /v1/mail/aliases", "POST /v1/mail/aliases", "DELETE /v1/mail/aliases/:id", "GET /admin/mail", "POST /admin/mail"],
         note: "Sign in to a real IMAP/SMTP mailbox and generate real deliverable aliases.",
+      },
+      chats: {
+        enabled: true,
+        endpoints: ["GET /v1/chats", "POST /v1/chats", "GET /v1/chats/:id", "PATCH /v1/chats/:id", "DELETE /v1/chats/:id"],
+        search: true,
+        pin: true,
+        surfaces: ["playground", "talk"],
+        max_chats_per_key: MAX_CHATS_PER_KEY,
+        note: "Saved conversations per key: auto-titled, searchable, pinnable; reopen any chat in the console.",
+      },
+      library: {
+        enabled: true,
+        endpoints: ["GET /v1/creations", "GET /v1/files", "POST /v1/files"],
+        note: "Pulls music, images, video, voice and files from Studio, Create or uploads into any chat as attachments.",
       },
       max_context: 1048576,
       muse: {

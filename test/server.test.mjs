@@ -518,7 +518,7 @@ describe("OCEAN AI", () => {
     const health = await call("/healthz", { key: null });
     assert.equal(health.response.status, 200);
     assert.equal(health.payload.ok, true);
-    assert.equal(health.payload.version, "1.13.0");
+    assert.equal(health.payload.version, "1.14.0");
     const status = await call("/public/status", { key: null });
     assert.equal(status.response.status, 200);
     assert.ok(status.payload.models.some((model) => model.id === "ocean"));
@@ -3101,7 +3101,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261228a"));
+      assert.ok(html.includes("20261229d"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
@@ -3411,7 +3411,7 @@ describe("OCEAN AI", () => {
       assert.match(studioHtml, /class="ocean-pagenav"/);
       assert.match(await fetch(base + "/app.js").then((response) => response.text()), /delta\.images/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v32/);
+      assert.match(sw, /ocean-shell-v36/);
       assert.match(sw, /markdown\.js/);
     });
   });
@@ -3760,9 +3760,9 @@ describe("OCEAN AI", () => {
       const base = "http://127.0.0.1:" + app._port;
       for (const [pagePath] of [["/"], ["/talk"], ["/muse"], ["/studio"], ["/mail"], ["/pricing"]]) {
         const html = await fetch(base + pagePath).then((response) => response.text());
-        assert.match(html, /\/shell\.css\?v=20261228a/, pagePath + " loads shell.css");
-        assert.match(html, /\/shell\.js\?v=20261228a/, pagePath + " loads shell.js");
-        assert.match(html, /20261228a/, pagePath + " uses the new asset stamp");
+        assert.match(html, /\/shell\.css\?v=20261229d/, pagePath + " loads shell.css");
+        assert.match(html, /\/shell\.js\?v=20261229d/, pagePath + " loads shell.js");
+        assert.match(html, /20261229d/, pagePath + " uses the new asset stamp");
       }
       const shellCss = await fetch(base + "/shell.css").then((response) => response.text());
       assert.match(shellCss, /@view-transition\s*\{\s*navigation:\s*auto/);
@@ -3794,7 +3794,7 @@ describe("OCEAN AI", () => {
       assert.match(links, /class="ocean-sources"/);
       assert.match(links, /href="https:\/\/docs\.example\.org"/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v32/);
+      assert.match(sw, /ocean-shell-v36/);
       assert.match(sw, /shell\.js/);
       assert.match(sw, /mail\.js/);
       const studio = await fetch(base + "/studio").then((response) => response.text());
@@ -3985,6 +3985,213 @@ describe("OCEAN AI", () => {
       assert.match(talkJs, /speechSynthesis/);
       assert.match(talkJs, /data-engine/);
       assert.match(talkJs, /loadCatalog/);
+    });
+  });
+
+  describe("Ocean 1.14: saved chats, pull library and fit fixes", () => {
+    let chatKeyA;
+    let chatKeyB;
+    before(async () => {
+      chatKeyA = await makeKey({ name: "chats-a", role: "admin", limits: { rpm: 600 } });
+      chatKeyB = await makeKey({ name: "chats-b", role: "member", limits: { rpm: 600 } });
+    });
+    const chatCall = (pathname, options = {}) => call(pathname, { key: chatKeyA, ...options });
+
+    test("chats save, list, open, rename, pin, search and delete through /v1/chats", async () => {
+      const created = await chatCall("/v1/chats", {
+        method: "POST",
+        body: {
+          model: "ocean",
+          messages: [
+            { role: "user", content: "Plan a three day trip to Kyoto in spring" },
+            {
+              role: "assistant",
+              content: "Day 1 — Gion at dusk.",
+              reasoning: "Checked the calendar.",
+              feedback: "up",
+              model: "ocean",
+              latency: 812,
+              attachments: [{ name: "map.png", mime: "image/png", size: 1200, id: "file_x", url: "https://example.com/y.png" }],
+            },
+          ],
+        },
+      });
+      assert.equal(created.response.status, 201);
+      assert.equal(created.payload.object, "ocean.chat");
+      assert.equal(created.payload.title, "Plan a three day trip to Kyoto in spring");
+      assert.equal(created.payload.messages.length, 2);
+      assert.equal(created.payload.messages[1].reasoning, "Checked the calendar.");
+      assert.equal(created.payload.messages[1].feedback, "up");
+      assert.equal(created.payload.messages[1].attachments[0].id, "file_x");
+      assert.equal(created.payload.messages[1].latency, 812);
+      const id = created.payload.id;
+      assert.match(id, /^chat_[a-f0-9]+$/);
+
+      const second = await chatCall("/v1/chats", {
+        method: "POST",
+        body: { messages: [{ role: "user", content: "Write a Python tail function" }, { role: "assistant", content: "Done." }] },
+      });
+      assert.equal(second.response.status, 201);
+      const secondId = second.payload.id;
+
+      const list = await chatCall("/v1/chats");
+      assert.equal(list.payload.object, "list");
+      assert.equal(list.payload.data.length, 2);
+      assert.equal(list.payload.data[0].id, secondId, "most recently updated comes first");
+      assert.equal(list.payload.data[0].message_count, 2);
+      assert.equal(list.payload.data[1].title, "Plan a three day trip to Kyoto in spring");
+      assert.equal(list.payload.data[1].pinned, false);
+
+      const pinned = await chatCall("/v1/chats/" + id, { method: "PATCH", body: { pinned: true } });
+      assert.equal(pinned.response.status, 200);
+      assert.equal(pinned.payload.pinned, true);
+      const listPinned = await chatCall("/v1/chats");
+      assert.equal(listPinned.payload.data[0].id, id, "pinned chats sort first");
+
+      const renamed = await chatCall("/v1/chats/" + id, { method: "PATCH", body: { title: "Kyoto, three days" } });
+      assert.equal(renamed.payload.title, "Kyoto, three days");
+
+      const searched = await chatCall("/v1/chats?q=kyoto");
+      assert.equal(searched.payload.data.length, 1);
+      assert.equal(searched.payload.data[0].id, id);
+      const searchedBody = await chatCall("/v1/chats?q=tail%20function");
+      assert.equal(searchedBody.payload.data.length, 1);
+      assert.equal(searchedBody.payload.data[0].id, secondId, "search reads message text too");
+
+      const fetched = await chatCall("/v1/chats/" + id);
+      assert.equal(fetched.response.status, 200);
+      assert.equal(fetched.payload.messages[0].content, "Plan a three day trip to Kyoto in spring");
+      assert.equal(fetched.payload.messages[1].content, "Day 1 — Gion at dusk.");
+
+      const replaced = await chatCall("/v1/chats/" + secondId, { method: "PATCH", body: { messages: [{ role: "user", content: "New first message" }, { role: "assistant", content: "Reply" }] } });
+      assert.equal(replaced.response.status, 200);
+      assert.equal(replaced.payload.message_count, 2);
+      assert.equal(replaced.payload.messages[0].content, "New first message");
+      assert.equal(replaced.payload.title, "Write a Python tail function", "a named chat keeps its title when messages change");
+
+      const fresh = await chatCall("/v1/chats", { method: "POST", body: { messages: [] } });
+      assert.equal(fresh.payload.title, "New chat");
+      const named = await chatCall("/v1/chats/" + fresh.payload.id, { method: "PATCH", body: { messages: [{ role: "user", content: "A brand new question" }] } });
+      assert.equal(named.payload.title, "A brand new question", "an untitled chat takes its name from the first message");
+
+      const badMessages = await chatCall("/v1/chats/" + fresh.payload.id, { method: "PATCH", body: { messages: "nope" } });
+      assert.equal(badMessages.response.status, 400);
+
+      const deleted = await chatCall("/v1/chats/" + secondId, { method: "DELETE" });
+      assert.equal(deleted.response.status, 200);
+      assert.equal(deleted.payload.deleted, true);
+      assert.equal((await chatCall("/v1/chats/" + secondId)).response.status, 404);
+      assert.equal((await chatCall("/v1/chats/" + secondId, { method: "DELETE" })).response.status, 404);
+    });
+
+    test("chats are private per key, require auth and answer under /v2", async () => {
+      const created = await chatCall("/v1/chats", { method: "POST", body: { messages: [{ role: "user", content: "private note" }] } });
+      const id = created.payload.id;
+      assert.equal((await call("/v1/chats/" + id, { key: chatKeyB })).response.status, 404);
+      const strangerList = await call("/v1/chats", { key: chatKeyB });
+      assert.equal(strangerList.payload.data.length, 0);
+      assert.equal((await call("/v1/chats/" + id, { key: chatKeyB, method: "PATCH", body: { title: "hijack" } })).response.status, 404);
+      assert.equal((await call("/v1/chats/" + id, { key: chatKeyB, method: "DELETE" })).response.status, 404);
+      assert.equal((await call("/v1/chats", { key: null })).response.status, 401);
+      const v2 = await chatCall("/v2/chats");
+      assert.equal(v2.response.status, 200);
+      assert.ok(v2.payload.data.some((chat) => chat.id === id));
+      assert.equal((await chatCall("/v2/chats/" + id)).response.status, 200);
+    });
+
+    test("chat messages are trimmed and talk chats filter by surface", async () => {
+      const big = "x".repeat(130000);
+      const created = await chatCall("/v1/chats", {
+        method: "POST",
+        body: {
+          title: "T".repeat(200),
+          surface: "talk",
+          messages: [
+            { role: "user", content: big },
+            {
+              role: "assistant",
+              content: "ok",
+              reasoningSteps: [{ name: "plan", ms: 12, verdict: "ok" }],
+              webLinks: [{ title: "Site", url: "https://example.com" }, { title: "bad", url: "javascript:alert(1)" }],
+            },
+          ],
+        },
+      });
+      assert.equal(created.payload.title.length, 90);
+      assert.equal(created.payload.messages[0].content.length, 120000);
+      assert.equal(created.payload.messages[1].reasoningSteps[0].name, "plan");
+      assert.equal(created.payload.messages[1].webLinks.length, 1);
+      assert.equal(created.payload.surface, "talk");
+      const talkOnly = await chatCall("/v1/chats?surface=talk");
+      assert.ok(talkOnly.payload.data.every((chat) => chat.surface === "talk"));
+      assert.ok(talkOnly.payload.data.some((chat) => chat.id === created.payload.id));
+      const playgroundOnly = await chatCall("/v1/chats?surface=playground");
+      assert.ok(playgroundOnly.payload.data.every((chat) => chat.surface !== "talk"));
+    });
+
+    test("creations include composed music, files carry signed URLs and MIDI attaches as text", async () => {
+      const before = await chatCall("/v1/creations?limit=100");
+      const composed = await chatCall("/v1/music/compose", { method: "POST", body: { prompt: "A short bright test arpeggio", seconds: 8 } });
+      assert.equal(composed.response.status, 201);
+      assert.ok(composed.payload.audio.file_id);
+      assert.ok(composed.payload.audio.bytes > 0, "composed audio reports its size");
+      const after = await chatCall("/v1/creations?limit=100");
+      const ids = after.payload.data.map((item) => item.id);
+      assert.ok(ids.includes(composed.payload.audio.file_id), "composed WAV is in creations");
+      assert.ok(ids.includes(composed.payload.midi.file_id), "composed MIDI is in creations");
+      assert.ok(after.payload.data.length >= before.payload.data.length + 2);
+      const wavItem = after.payload.data.find((item) => item.id === composed.payload.audio.file_id);
+      assert.match(wavItem.url, /\/public\/media\//);
+      assert.equal(wavItem.purpose, "composition");
+
+      const uploaded = await upload("library-note.txt", "hello library", "text/plain", { key: chatKeyA });
+      assert.equal(uploaded.response.status, 201);
+      assert.match(uploaded.payload.url, /\/public\/media\/file_/);
+      const listed = await chatCall("/v1/files");
+      const note = listed.payload.data.find((item) => item.id === uploaded.payload.id);
+      assert.match(note.url, /\/public\/media\/file_/);
+
+      const midiPart = await app.files.partFor(app.files.get(composed.payload.midi.file_id));
+      assert.equal(midiPart.type, "text", "MIDI attaches as a description, not as broken audio");
+      assert.match(midiPart.text, /standard MIDI file/i);
+      const wavPart = await app.files.partFor(app.files.get(composed.payload.audio.file_id));
+      assert.equal(wavPart.type, "input_audio");
+    });
+
+    test("the console ships saved chats, the pull library, Studio handoff links and layout fixes", async () => {
+      const base = "http://127.0.0.1:" + app._port;
+      const appJs = await fetch(base + "/app.js").then((response) => response.text());
+      for (const token of ["/v1/chats", "chat-side", "renderChatList", "openLibrary", "ocean.handoff", "readHandoff", "queueChatSave", "beginRenameChat", "confirmDeleteChat", "syncPlaygroundHeight", "library-btn", "applyLoadedChat"]) {
+        assert.ok(appJs.includes(token), "app.js includes " + token);
+      }
+      const studioJs = await fetch(base + "/studio.js").then((response) => response.text());
+      assert.match(studioJs, /ocean\.handoff/);
+      assert.match(studioJs, /compose-chat/);
+      assert.match(studioJs, /sendWorkspaceFileToChat/);
+      const studioHtml = await fetch(base + "/studio").then((response) => response.text());
+      for (const id of ["theory-chat", "music-chat", "reader-chat", "web-chat", "agent-chat"]) {
+        assert.ok(studioHtml.includes('id="' + id + '"'), "studio.html has #" + id);
+      }
+      const talkHtml = await fetch(base + "/talk").then((response) => response.text());
+      assert.ok(talkHtml.includes('id="history-btn"'));
+      assert.ok(talkHtml.includes('id="chats-sheet"'));
+      const talkJs = await fetch(base + "/talk.js").then((response) => response.text());
+      assert.match(talkJs, /surface: "talk"/);
+      assert.match(talkJs, /saveTalkChat/);
+      const css = await fetch(base + "/ocean.css").then((response) => response.text());
+      for (const token of [".chat-side", ".chat-list", ".library-item", "var(--code-bg", "grid-auto-columns: minmax(0, 1fr)"]) {
+        assert.ok(css.includes(token), "ocean.css includes " + token);
+      }
+      const shellCss = await fetch(base + "/shell.css").then((response) => response.text());
+      assert.match(shellCss, /\.rail \{ view-transition-name: ocean-rail; \}/);
+      assert.doesNotMatch(shellCss, /\.topbar, \.rail \{ view-transition-name: ocean-chrome/);
+      const spec = await call("/openapi.json");
+      assert.ok(spec.payload.paths["/v1/chats"]?.get && spec.payload.paths["/v1/chats"]?.post);
+      assert.ok(spec.payload.paths["/v1/chats/{id}"]?.get && spec.payload.paths["/v1/chats/{id}"]?.patch && spec.payload.paths["/v1/chats/{id}"]?.delete);
+      const caps = await call("/v1/capabilities");
+      assert.equal(caps.payload.chats.enabled, true);
+      assert.ok(caps.payload.chats.endpoints.includes("GET /v1/chats"));
+      assert.equal(caps.payload.library.enabled, true);
     });
   });
 

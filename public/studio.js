@@ -315,6 +315,53 @@
     navigator.clipboard.writeText(text).then(function () { toast(okMessage || "Copied."); }, function () { toast("Copy was blocked by the browser."); });
   }
 
+  /* ---------------- handoff to the main chat ---------------- */
+  // Stages a prompt + attachments in localStorage and opens the console Playground,
+  // which picks it up on load (see app.js: readHandoff / applyHandoff).
+  function chatHandoff(payload) {
+    try {
+      localStorage.setItem("ocean.handoff", JSON.stringify(Object.assign({ at: Date.now(), source: "Studio" }, payload)));
+    } catch (error) {
+      toast("Could not hand that to the chat.");
+      return;
+    }
+    location.href = "/?handoff=1#/playground";
+  }
+
+  function compositionAttachment(data) {
+    var audio = (data && data.audio) || {};
+    var song = (data && data.composition) || {};
+    if (!audio.file_id) return [];
+    return [{
+      id: audio.file_id,
+      name: "ocean-composition.wav",
+      mime: audio.mime || "audio/wav",
+      size: Number(audio.bytes) || 0,
+      url: audio.url || "",
+      duration_seconds: song.seconds || audio.seconds || undefined
+    }];
+  }
+
+  function sendCompositionToChat(data) {
+    var song = (data && data.composition) || {};
+    var prompt = "I composed this track in Studio: \"" + (song.title || "Untitled") + "\"" +
+      (song.brief ? " — " + song.brief : "") + ". It is in " + (song.scale_label || "a key") + ", " +
+      (song.bpm || "?") + " BPM" +
+      (song.progression && song.progression.label ? ", " + song.progression.label : "") +
+      ", " + (song.seconds || 0) + " seconds, " + (song.bars || "?") + " bars. Listen to the audio and critique it like a producer: " +
+      "what works, what to fix in the arrangement or mix, and what to try for the next variation.";
+    var attachments = compositionAttachment(data);
+    if (!attachments.length && data && data.audio && data.audio.url) {
+      prompt += "\n\nAudio file: " + data.audio.url + (data.midi && data.midi.url ? " · MIDI: " + data.midi.url : "");
+    }
+    chatHandoff({ prompt: prompt, attachments: attachments, source: "Studio music" });
+  }
+
+  function currentMusicQuestion() {
+    var input = $("#music-question");
+    return input && input.value.trim() ? input.value.trim() : (state.lastMusicQuestion || "");
+  }
+
   /* ---------------- key dialog ---------------- */
   function openKeyDialog() {
     var dialog = $("#key-dialog");
@@ -604,10 +651,19 @@
       var took = ((Date.now() - started) / 1000).toFixed(1);
       host.innerHTML =
         '<audio controls preload="metadata" src="' + esc(data.url) + '"></audio>' +
-        '<div class="comp-actions"><a class="btn ghost sm" href="' + esc(data.url) + '" download>Download WAV</a></div>' +
+        '<div class="comp-actions"><a class="btn ghost sm" href="' + esc(data.url) + '" download>Download WAV</a>' +
+        '<button class="btn primary sm" type="button" id="lyria-chat">Ask Ocean in chat</button></div>' +
         '<p class="source-line">' + (fallback
           ? "Rendered by Ocean's offline composer in " + esc(took) + "s because: " + esc(reason || "hosted Lyria was unavailable")
           : "Rendered by Gemini Lyria in " + esc(took) + "s.") + "</p>";
+      var lyriaChat = $("#lyria-chat", host);
+      if (lyriaChat) lyriaChat.addEventListener("click", function () {
+        chatHandoff({
+          prompt: "I generated this song in Studio with the prompt: \"" + prompt + "\". Listen to it and tell me what works, what to improve, and how I could make the next version better.",
+          attachments: data.file_id ? [{ id: data.file_id, name: "ocean-song." + (String(data.mime_type || "wav").includes("mpeg") ? "mp3" : String(data.mime_type || "wav").includes("midi") ? "mid" : "wav"), mime: data.mime_type || "audio/wav", size: data.bytes || 0, url: data.url }] : [],
+          source: "Studio music"
+        });
+      });
       loadMusicStatus();
     } catch (error) {
       host.innerHTML = '<p class="muted">' + esc(error.message) + "</p>";
@@ -643,7 +699,10 @@
           '<a class="btn ghost sm" href="' + esc(data.audio.url) + '" download>Download WAV</a>' +
           '<a class="btn ghost sm" href="' + esc(data.midi.url) + '" download>Download MIDI</a>' +
         "</div>" +
-        (options.recent ? "" : '<div class="comp-actions"><button class="btn ghost sm" type="button" id="compose-variation">New variation</button></div>') +
+        '<div class="comp-actions">' +
+          '<button class="btn primary sm" type="button" id="compose-chat">Ask Ocean in chat</button>' +
+          (options.recent ? "" : '<button class="btn ghost sm" type="button" id="compose-variation">New variation</button>') +
+        "</div>" +
       "</article>" +
       '<article class="card comp-card"><div class="card-head"><div><h2 class="card-title">The chart</h2><p class="card-sub">Every bar, with its Roman numeral.</p></div></div><div class="chart-scroll">' + sections + "</div></article>" +
       '<article class="card comp-card"><div class="card-head"><div><h2 class="card-title">Why it works</h2><p class="card-sub">The theory behind the arrangement.</p></div></div><ul class="theory-list">' + theory + "</ul></article>";
@@ -651,6 +710,8 @@
     if (!options.noScroll) host.scrollIntoView({ behavior: "smooth", block: "start" });
     var variation = $("#compose-variation", host);
     if (variation) variation.addEventListener("click", function () { compose(null, true); });
+    var chatButton = $("#compose-chat", host);
+    if (chatButton) chatButton.addEventListener("click", function () { sendCompositionToChat(data); });
   }
 
   function recentKey() { return RECENT_KEY; }
@@ -680,8 +741,8 @@
       var entry = {
         at: Date.now(),
         composition: slim,
-        audio: { url: data.audio.url, mime: data.audio.mime },
-        midi: { url: data.midi.url, mime: data.midi.mime },
+        audio: { url: data.audio.url, mime: data.audio.mime, file_id: data.audio.file_id, seconds: data.audio.seconds, bytes: data.audio.bytes },
+        midi: { url: data.midi.url, mime: data.midi.mime, file_id: data.midi.file_id },
       };
       var list = loadRecent().filter(function (item) { return item.audio && item.audio.url !== entry.audio.url; });
       list.unshift(entry);
@@ -770,6 +831,8 @@
         ? '<details class="thoughts" open><summary><span>Thought process</span></summary><div class="thoughts-body"><div class="thought-reasoning">' + esc(data.reasoning) + "</div></div></details>"
         : "";
       host.innerHTML = thought + md(data.answer || "No answer came back.");
+      state.lastMusicQuestion = question;
+      state.lastMusicFile = state.musicFile || null;
     } catch (error) {
       host.innerHTML = '<p class="muted">' + esc(error.message) + "</p>";
     } finally {
@@ -793,7 +856,8 @@
         '<div class="result-url">' + esc(result.url) + "</div>" +
         '<p class="result-snippet">' + esc(result.snippet || "") + "</p>" +
         '<div class="result-actions"><button class="btn ghost sm" type="button" data-read="' + index + '">Read here</button>' +
-        '<button class="btn ghost sm" type="button" data-use="' + index + '">Ask about this</button></div></div>';
+        '<button class="btn ghost sm" type="button" data-use="' + index + '">Ask about this</button>' +
+        '<button class="btn ghost sm" type="button" data-chatweb="' + index + '">Open in chat</button></div></div>';
     }).join("");
     host.dataset.results = JSON.stringify(data.results);
   }
@@ -823,10 +887,16 @@
     host.innerHTML = '<p class="muted">Reading<span class="thinking-dots"></span></p>';
     sub.textContent = url;
     copy.hidden = true;
+    var readerChat = $("#reader-chat");
+    if (readerChat) readerChat.hidden = true;
     state.readerText = "";
+    state.readerUrl = url;
     try {
       var page = await api("/v1/web/fetch", { method: "POST", body: { url: url, max_chars: 16000 } });
       sub.textContent = page.title + " - " + page.url;
+      state.readerUrl = page.url;
+      state.readerTitle = page.title || "";
+      if (readerChat) readerChat.hidden = false;
       var links = Array.isArray(page.links) ? page.links.slice(0, 12) : [];
       var linksHtml = links.length
         ? '<div class="reader-links"><strong>Links on this page</strong>' + links.map(function (link) {
@@ -952,6 +1022,8 @@
       });
       imagePending = false;
       if (!accumulated && !imageError) accumulated = "No answer came back. Try a different question.";
+      state.lastWebQuestion = question;
+      state.lastWebFileId = state.webFile && state.webFile.file_id ? state.webFile.file_id : null;
       paintWeb(false, '<p class="source-line">Live web: ' + esc(webUsed) + "</p>");
     } catch (error) {
       imagePending = false;
@@ -1015,6 +1087,7 @@
       var meta = size + " KB" + (file.modified ? " · " + new Date(file.modified).toLocaleString() : "");
       return '<div class="file-row"><div class="file-info"><button class="file-name" type="button" data-preview="' + esc(file.path) + '">' + esc(file.path) + '</button><span class="file-meta">' + esc(meta) + '</span></div>' +
         '<div class="file-actions"><button class="btn ghost sm" type="button" data-file="' + esc(file.path) + '">Download</button>' +
+        '<button class="btn ghost sm" type="button" data-chat-file="' + esc(file.path) + '">Chat</button>' +
         '<button class="btn ghost sm" type="button" data-delete="' + esc(file.path) + '">Delete</button></div></div>';
     }).join("");
   }
@@ -1125,6 +1198,25 @@
     }
   }
 
+  async function sendWorkspaceFileToChat(workspaceName, filePath) {
+    toast("Sending " + filePath + " to chat…");
+    try {
+      var response = await fetchWorkspaceFile(workspaceName, filePath);
+      var blob = await response.blob();
+      if (blob.size > MAX_FILE_BYTES) throw new Error("That file is over 150 MB.");
+      var name = filePath.split("/").pop() || "file";
+      var type = response.headers.get("content-type") || blob.type || "";
+      var uploaded = await uploadFile(new File([blob], name, { type: type }));
+      chatHandoff({
+        prompt: "Here is \"" + filePath + "\" from my Studio agent workspace (\"" + workspaceName + "\"). Look at it and tell me what you think, and what to do next.",
+        attachments: uploaded && uploaded.id ? [{ id: uploaded.id, name: uploaded.filename || name, mime: uploaded.mime_type || type, size: uploaded.bytes || blob.size, url: uploaded.url || "" }] : [],
+        source: "Studio agent"
+      });
+    } catch (error) {
+      toast((error && error.message) || "Could not send that file to chat.");
+    }
+  }
+
   async function runAgent(event) {
     event.preventDefault();
     var task = $("#agent-task").value.trim();
@@ -1188,6 +1280,11 @@
       var reply = $("#agent-reply");
       reply.hidden = false;
       reply.innerHTML = '<div class="card-head"><div><h2 class="card-title">Reply</h2></div></div><div class="answer" style="margin:0">' + md(finished.reply || "") + "</div>";
+      state.lastAgent = { task: task, reply: finished.reply || "", workspace: finished.workspace || ws, files: finished.files || [] };
+      var agentChat = $("#agent-chat");
+      if (agentChat) agentChat.hidden = false;
+      var agentCopy = $("#agent-copy");
+      if (agentCopy) agentCopy.hidden = false;
       renderFiles(finished.files || []);
       if (fileIds.length) {
         state.agentFiles = [];
@@ -1317,6 +1414,76 @@
           $("#web-question").scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
+      if (button.dataset.chatweb != null) {
+        var chatted = results[Number(button.dataset.chatweb)];
+        if (chatted) {
+          chatHandoff({
+            prompt: "Open this page with me and tell me what matters: " + chatted.url + (chatted.title ? " — " + chatted.title : ""),
+            attachments: [],
+            source: "Studio web"
+          });
+        }
+      }
+    });
+
+    $("#theory-chat").addEventListener("click", function () {
+      if (!state.theory) { toast("Theory is still loading."); return; }
+      var theory = state.theory;
+      var seventh = $("#t-seventh") && $("#t-seventh").checked;
+      var chords = (theory.chords || []).map(function (chord) { return chord.roman + " " + chord.symbol + " (" + (chord.notes || []).join(" ") + ")"; }).join("; ");
+      chatHandoff({
+        prompt: "In the Studio Theory Lab I'm looking at " + (theory.label || "") + (theory.relative ? " (" + theory.relative + ")" : "") + (seventh ? " with seventh chords" : "") + ". Scale notes: " + (theory.notes || []).join(" ") + ". Chords: " + chords + ". Explain how these chords work together, which progressions to try, and give me a short chord sequence to play with in this key.",
+        attachments: [],
+        source: "Studio theory"
+      });
+    });
+    $("#music-chat").addEventListener("click", function () {
+      var question = currentMusicQuestion();
+      var answer = ($("#music-answer").textContent || "").trim();
+      var musicFile = state.lastMusicFile || state.musicFile || null;
+      var attachments = [];
+      if (musicFile && musicFile.file_id) {
+        attachments.push({ id: musicFile.file_id, name: musicFile.filename || musicFile.name || "audio", mime: musicFile.mime_type || musicFile.mime || "", size: musicFile.bytes || musicFile.size || 0, url: musicFile.url || "" });
+      }
+      if (!answer) { toast("Ask the music director something first."); return; }
+      chatHandoff({
+        prompt: "Continue this in the main chat. In Studio's music director I asked: \"" + question + "\".\n\nAnswer so far:\n" + answer.slice(0, 2800) + "\n\nBuild on it: give me the practical next steps, one worked example, and the pitfalls to avoid.",
+        attachments: attachments,
+        source: "Studio music"
+      });
+    });
+    $("#reader-chat").addEventListener("click", function () {
+      if (!state.readerUrl) return;
+      chatHandoff({
+        prompt: "I was reading \"" + (state.readerTitle || state.readerUrl) + "\" (" + state.readerUrl + ") in Studio. Summarise it, pull out the key facts with links, and tell me what matters.\n\nExcerpt:\n" + (state.readerText || "").slice(0, 1800),
+        attachments: [],
+        source: "Studio web"
+      });
+    });
+    $("#web-chat").addEventListener("click", function () {
+      var question = state.lastWebQuestion || $("#web-question").value.trim() || "Research this for me";
+      var answer = ($("#web-answer").textContent || "").trim();
+      if (!answer) { toast("Run a research question first."); return; }
+      var attachments = [];
+      if (state.lastWebFileId) {
+        var webFile = state.webFile || {};
+        attachments.push({ id: state.lastWebFileId, name: webFile.filename || webFile.name || "attachment", mime: webFile.mime_type || webFile.mime || "", size: webFile.bytes || webFile.size || 0, url: webFile.url || "" });
+      }
+      chatHandoff({
+        prompt: "Follow on from my Studio research. Question: \"" + question + "\"\n\nAnswer so far:\n" + answer.slice(0, 2800) + "\n\nVerify the key claims, add the best source links, and go deeper where it matters.",
+        attachments: attachments,
+        source: "Studio web"
+      });
+    });
+    $("#agent-chat").addEventListener("click", function () {
+      var run = state.lastAgent;
+      if (!run) { toast("Run the agent first."); return; }
+      var files = (run.files || []).map(function (file) { return file.path; }).slice(0, 12).join(", ") || "none";
+      chatHandoff({
+        prompt: "Continue from my Studio agent run.\n\nTask: " + String(run.task || "").slice(0, 1200) + "\n\nAgent reply:\n" + String(run.reply || "").slice(0, 2500) + "\n\nWorkspace \"" + run.workspace + "\" files: " + files + ".\n\nPick this apart, tell me what to improve, and give the next concrete steps.",
+        attachments: [],
+        source: "Studio agent"
+      });
     });
 
     $("#agent-form").addEventListener("submit", runAgent);
@@ -1350,6 +1517,8 @@
       if (preview) { previewFile(workspaceName, preview.dataset.preview); return; }
       var download = event.target.closest("[data-file]");
       if (download) { downloadFile(workspaceName, download.dataset.file); return; }
+      var chatFile = event.target.closest("[data-chat-file]");
+      if (chatFile) { sendWorkspaceFileToChat(workspaceName, chatFile.dataset.chatFile); return; }
       var remove = event.target.closest("[data-delete]");
       if (remove) deleteFile(workspaceName, remove.dataset.delete);
     });

@@ -1,5 +1,11 @@
 # OCEAN AI
 
+**v1.14 — saved chats, a pull-from-anywhere library and layout fixes.**
+- **Saved chats.** Every Playground reply auto-saves to `POST /v1/chats`; the new Chats panel (column on desktop, drawer on tablet and phone) lists, searches (`?q=`), pins, renames and deletes them, and reopens the last chat after a reload. Endpoints: `GET/POST /v1/chats` and `GET/PATCH/DELETE /v1/chats/:id`, also under `/v2`. Talk saves voice chats too (`surface=talk`) and has a Saved voice chats sheet in its header.
+- **Pull anything into the main chat.** The grid button beside the paperclip opens **Pull from your library**: everything this key made or uploaded, grouped Music / Images / Video / Voice / Docs / Uploads, one tap to attach. Every Studio result (composition, Lyria song, theory lab, web reader and research, agent reply, workspace files) and every Create result has an **Ask Ocean in chat** button that hands the prompt and files to Playground via `ocean.handoff`.
+- **Fits the screen.** Playground is a fixed three-pane app on desktop (chats, conversation, inspector) with the composer always visible; on phones it is sized between the top bar and tab bar, with single-row scrolling controls and suggestions. Docs code blocks are readable in light mode, endpoint rows wrap and tables scroll, the Muse header wraps cleanly, the tab bar no longer overflows, and duplicate view-transition names (which aborted page transitions) are fixed.
+- **Library plumbing.** `GET /v1/creations` now includes composed WAV/MIDI; upload, list and get file responses carry a signed `url`; MIDI attachments are described to the model as symbolic MIDI rather than sent as broken audio. 167/167 tests pass.
+
 **v1.12 — Aurora interface, video in every chat, live blue links, phone privileges and Ocean Mail.**
 - **Aurora shell on every page.** `public/shell.css` + `public/shell.js` add a living aurora ribbon, frosted glass chrome, a floating glass dock and **View Transitions** between pages (`@view-transition { navigation: auto; }` plus a warp fallback). Console, Talk, Muse, Studio, Mail, Pricing and Install all share it, with safe-area, reduced-motion and reduced-transparency support.
 - **Video in any chat.** Ask for a clip (`"Make a video of a red ball bouncing, 16:9, 1080p"` or `/video ...`) and chat returns `delta.videos` / `choices[0].message.videos` plus an inline `![video](url)` player. Muse does the same. `"video": false` skips it.
@@ -95,6 +101,14 @@ The compiled policy — every lesson plus the five highest-reward prompt/answer 
 A **brain key** is the provider key Ocean thinks with (Google Gemini by default). Create or rotate it in **Settings → Brain**, or `POST /admin/brain` with `{"apiKey": "..."}`. To use a self-hosted Qwen model through Ollama, set the Brain base URL to `http://<host>:11434/v1`, the model to `qwen4:35b-a3b-q4_K_M` (or `qwen3:8b` on a small GPU) and any key value such as `ollama`.
 
 An **Ocean API key** is what your apps call; mint one in **Access → New key** (or `POST /admin/keys`). Every provider key you add in **Settings → Providers** (OpenAI, OpenRouter, Groq, DeepSeek, xAI, Mistral, Together, Fireworks, Cerebras) fills `/v1/models` with that provider's whole catalogue and makes its model ids callable. OpenRouter alone carries hundreds of models; address any model as `provider/model` (for example `deepseek/deepseek-chat`) to pin it to a provider.
+
+## Saved chats and the pull library
+
+- **Console chats.** `POST /v1/chats` `{title?, messages?, model?, surface?}` saves a conversation (auto-titled from the first user message), `GET /v1/chats?q=&surface=&limit=` lists summaries pinned-first, `GET /v1/chats/:id` returns the messages, `PATCH /v1/chats/:id` renames (`title`), pins (`pinned`) or replaces `messages`, and `DELETE /v1/chats/:id` removes it. Chats live per key in `data/chats/<keyId>.json`, trimmed to safe size; `/v2` mirrors every route.
+- **Auto-save.** Playground saves after every message and reply (the header shows Saving… / Saved / Not saved); **Chats** opens the history, with search, inline rename, pin, delete and **New** for a fresh chat. On reload the last chat reopens.
+- **Talk.** Replies are saved with `surface: "talk"`; the clock button in Talk opens **Saved voice chats** to reopen or start a new one.
+- **Pull from your library.** The grid button in the Playground composer lists every creation and upload (Music, Images, Video, Voice, Docs, Uploads) from `GET /v1/creations` + `GET /v1/files`; tapping Attach puts it on the next message.
+- **Handoff from Studio and Create.** `Studio → Ask Ocean in chat` (composition, song, theory, reader, research, agent reply, workspace files) and `Create → Ask Ocean in chat` stage `{prompt, attachments}` in `localStorage[ocean.handoff]` and open `/?handoff=1#/playground`, where the composer loads the prompt and files ready to send.
 
 ## Quickstart
 

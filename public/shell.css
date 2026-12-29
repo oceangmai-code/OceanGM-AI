@@ -65,8 +65,10 @@
   from { opacity: 0; transform: scale(1.012) translateY(8px); filter: blur(4px); }
   to { opacity: 1; transform: none; filter: blur(0); }
 }
-.ocean-header, header.top, .topbar, .rail { view-transition-name: ocean-chrome; }
-main, #log, .stage, .view, .studio-main, .muse-main { view-transition-name: ocean-content; }
+/* One element per name, never two: duplicate view-transition-name values abort the transition. */
+.ocean-header, header.top, header.topbar { view-transition-name: ocean-chrome; }
+.rail { view-transition-name: ocean-rail; }
+#view.view, main.views, main.wrap, main.mail-shell, main.pricing-page, main.install-page, .talk .stage { view-transition-name: ocean-content; }
 ::view-transition-old(ocean-content) { animation: shell-leave 180ms var(--shell-ease) both; }
 ::view-transition-new(ocean-content) { animation: shell-enter 320ms var(--shell-spring) both; }
 

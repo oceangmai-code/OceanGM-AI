@@ -75,6 +75,9 @@
   var model = "ocean";
   var intellect = "auto";
   var history = [];
+  var talkChatId = null;
+  var talkLog = [];
+  var TALK_CHAT_KEY = "ocean.talk.chatId";
   var pending = [];
   var MAX_ATTACHMENTS = 6;
   var MAX_FILE_BYTES = 150 * 1024 * 1024;
@@ -1184,6 +1187,163 @@
     return null;
   }
 
+  /* ---------------- saved chats ---------------- */
+
+  function talkChatStorageKey() {
+    return TALK_CHAT_KEY + ":" + (apiKey ? apiKey.slice(-8) : "none");
+  }
+
+  async function chatApi(path, options) {
+    options = options || {};
+    var headers = { authorization: "Bearer " + apiKey };
+    if (options.body) headers["content-type"] = "application/json";
+    var response = await fetch(path, {
+      method: options.method || "GET",
+      headers: headers,
+      body: options.body ? JSON.stringify(options.body) : undefined
+    });
+    var payload = null;
+    try { payload = await response.json(); } catch (error) { payload = null; }
+    if (!response.ok) throw new Error((payload && payload.error && payload.error.message) || ("HTTP " + response.status));
+    return payload;
+  }
+
+  function talkMessagesForSave() {
+    return talkLog.slice(-200).map(function (entry) {
+      var out = { role: entry.role === "assistant" ? "assistant" : "user", content: String(entry.content || "") };
+      if (entry.attachments && entry.attachments.length) out.attachments = entry.attachments;
+      if (entry.reasoning) out.reasoning = String(entry.reasoning).slice(0, 12000);
+      if (entry.webLinks && entry.webLinks.length) out.webLinks = entry.webLinks;
+      if (entry.model) out.model = entry.model;
+      if (entry.requestId) out.requestId = entry.requestId;
+      if (entry.ts) out.ts = entry.ts;
+      return out;
+    });
+  }
+
+  async function saveTalkChat() {
+    if (!apiKey || !talkLog.length) return;
+    var messages = talkMessagesForSave();
+    try {
+      if (!talkChatId) {
+        var created = await chatApi("/v1/chats", { method: "POST", body: { messages: messages, model: model, surface: "talk" } });
+        talkChatId = created.id;
+        try { localStorage.setItem(talkChatStorageKey(), talkChatId); } catch (error) {}
+      } else {
+        await chatApi("/v1/chats/" + encodeURIComponent(talkChatId), { method: "PATCH", body: { messages: messages } });
+      }
+    } catch (error) {}
+  }
+
+  function paintTalkEntry(entry) {
+    if (entry.role !== "assistant") {
+      addTurn("user", entry.content || "", entry.attachments || []);
+      return;
+    }
+    var turn = addTurn("assistant", entry.content || "");
+    var say = turn.querySelector(".say");
+    if (say) {
+      say.classList.add("ocean-md");
+      var links = entry.webLinks && entry.webLinks.length && window.OceanMarkdown && window.OceanMarkdown.renderLinks
+        ? window.OceanMarkdown.renderLinks(entry.webLinks)
+        : "";
+      say.innerHTML = mdRender(entry.content || "") + links;
+    }
+    if (entry.reasoning) {
+      updateThoughts(turn, { live: false, reasoning: entry.reasoning, steps: [], imagePending: false, imageError: null });
+    }
+  }
+
+  function renderTalkHistory() {
+    logEl.innerHTML = "";
+    talkLog.forEach(paintTalkEntry);
+    scrollLog();
+  }
+
+  async function loadTalkChat(id) {
+    try {
+      var chat = await chatApi("/v1/chats/" + encodeURIComponent(id));
+      haltSpeech();
+      stopListening();
+      talkChatId = chat.id;
+      talkLog = (chat.messages || []).filter(function (message) { return message && (message.role === "user" || message.role === "assistant"); });
+      history = talkLog.map(function (message) { return { role: message.role, content: message.content || "" }; }).slice(-24);
+      try { localStorage.setItem(talkChatStorageKey(), talkChatId); } catch (error) {}
+      renderTalkHistory();
+      closeChatsSheet();
+      var last = talkLog[talkLog.length - 1];
+      if (last && last.role === "assistant" && last.content) {
+        enqueueSpeech(String(last.content).replace(/!\[[^\]]*\]\([^)]*\)/g, "").slice(0, 1600));
+      }
+    } catch (error) {
+      toast(error.message || "Could not open that chat.");
+    }
+  }
+
+  function newTalkChat() {
+    haltSpeech();
+    stopListening();
+    talkChatId = null;
+    talkLog = [];
+    history = [];
+    try { localStorage.removeItem(talkChatStorageKey()); } catch (error) {}
+    logEl.innerHTML = "";
+    greet();
+    closeChatsSheet();
+  }
+
+  async function refreshTalkChats() {
+    var host = $("talk-chat-list");
+    if (!host) return;
+    host.innerHTML = '<p class="muted">Loading saved chats…</p>';
+    try {
+      var payload = await chatApi("/v1/chats?surface=talk&limit=40");
+      var chats = payload.data || [];
+      if (!chats.length) {
+        host.innerHTML = '<p class="muted">No saved voice chats yet. Every reply is saved automatically.</p>';
+        return;
+      }
+      host.innerHTML = chats.map(function (chat) {
+        var when = chat.updated_at ? new Date(chat.updated_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+        var active = chat.id === talkChatId ? " active" : "";
+        return '<button type="button" class="talk-chat-item' + active + '" data-talk-chat="' + esc(chat.id) + '">' +
+          "<strong>" + esc(chat.title || "Untitled chat") + "</strong>" +
+          "<small>" + esc(when + (chat.message_count ? " · " + chat.message_count + " messages" : "")) + "</small></button>";
+      }).join("");
+    } catch (error) {
+      host.innerHTML = '<p class="muted">' + esc(error.message || "Could not load chats.") + "</p>";
+    }
+  }
+
+  function openChatsSheet() {
+    var chatsSheet = $("chats-sheet");
+    if (!chatsSheet) return;
+    chatsSheet.hidden = false;
+    refreshTalkChats();
+  }
+
+  function closeChatsSheet() {
+    var chatsSheet = $("chats-sheet");
+    if (chatsSheet) chatsSheet.hidden = true;
+  }
+
+  async function restoreTalkChat() {
+    var savedId = null;
+    try { savedId = localStorage.getItem(talkChatStorageKey()); } catch (error) {}
+    if (!savedId) { greet(); return; }
+    try {
+      var chat = await chatApi("/v1/chats/" + encodeURIComponent(savedId));
+      talkChatId = chat.id;
+      talkLog = (chat.messages || []).filter(function (message) { return message && (message.role === "user" || message.role === "assistant"); });
+      if (!talkLog.length) { greet(); return; }
+      history = talkLog.map(function (message) { return { role: message.role, content: message.content || "" }; }).slice(-24);
+      renderTalkHistory();
+    } catch (error) {
+      try { localStorage.removeItem(talkChatStorageKey()); } catch (storageError) {}
+      greet();
+    }
+  }
+
   /* ---------------- asking ---------------- */
 
   async function ask(text, attachments) {
@@ -1198,6 +1358,14 @@
     stopListening();
 
     addTurn("user", text, attachments);
+    talkLog.push({
+      role: "user",
+      content: text,
+      attachments: attachments.map(function (attachment) {
+        return { name: attachment.name, mime: attachment.mime, size: attachment.size, id: attachment.id || undefined, url: attachment.url || undefined };
+      }),
+      ts: Date.now()
+    });
     var content = [];
     if (text) content.push({ type: "text", text: text });
     attachments.forEach(function (attachment) {
@@ -1395,7 +1563,19 @@
       if (controller === abort) {
         abort = null;
         busy = false;
-        if (acc) history.push({ role: "assistant", content: acc });
+        if (acc) {
+          history.push({ role: "assistant", content: acc });
+          talkLog.push({
+            role: "assistant",
+            content: acc,
+            reasoning: reasoning || undefined,
+            webLinks: webLinks.length ? webLinks : undefined,
+            model: model,
+            requestId: (typeof requestId === "string" && requestId) ? requestId : undefined,
+            ts: Date.now()
+          });
+          saveTalkChat();
+        }
         flushSpeakBuffer();
         if (!speech.speaking && !speech.queue.length && turnId === requestSeq) {
           setMood("idle");
@@ -1619,6 +1799,18 @@
   Array.prototype.forEach.call(document.querySelectorAll("[data-close]"), function (node) {
     node.addEventListener("click", closeSheet);
   });
+  $("history-btn").addEventListener("click", openChatsSheet);
+  Array.prototype.forEach.call(document.querySelectorAll("[data-chats-close]"), function (node) {
+    node.addEventListener("click", closeChatsSheet);
+  });
+  $("talk-new-chat").addEventListener("click", function () {
+    newTalkChat();
+    toast("New voice chat started.");
+  });
+  $("talk-chat-list").addEventListener("click", function (event) {
+    var button = event.target.closest("[data-talk-chat]");
+    if (button) loadTalkChat(button.dataset.talkChat);
+  });
 
   $("voice").addEventListener("change", function (event) {
     settings.voiceURI = event.target.value;
@@ -1751,11 +1943,9 @@
   });
 
   $("clear-chat").addEventListener("click", function () {
-    history = [];
-    logEl.innerHTML = "";
-    haltSpeech();
     closeSheet();
-    toast("Chat cleared.");
+    newTalkChat();
+    toast("New voice chat started.");
   });
 
   function syncControls() {
@@ -1784,7 +1974,9 @@
 
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") {
-      if (!sheetEl.hidden) closeSheet();
+      var chatsSheet = $("chats-sheet");
+      if (chatsSheet && !chatsSheet.hidden) closeChatsSheet();
+      else if (!sheetEl.hidden) closeSheet();
       else if (recognizing) stopListening();
     }
   });
@@ -1816,7 +2008,8 @@
     sizeCanvas();
     requestAnimationFrame(frame);
     setMood("idle");
-    greet();
+    if (apiKey) restoreTalkChat();
+    else greet();
     if (!apiKey) showGate("");
     if (!synth && settings.engine === "device") toast("This browser has no speech engine, so switch to Ocean Neural or keep captions on.");
     else if (!SpeechRecognitionClass && !(settings.crisp !== false && window.MediaRecorder)) toast("This browser cannot listen. Type to Ocean and she will still answer out loud.");

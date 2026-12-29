@@ -60,7 +60,26 @@ const state = {
   abort: null,
   currentRequestId: null,
   gatePlatform: null,
+  chats: [],
+  chatsLoaded: false,
+  chatsQuery: "",
+  chatsRestored: false,
+  currentChatId: null,
+  chatTitle: "",
+  chatSaveTimer: null,
+  chatSavePromise: null,
+  chatSaveState: "idle",
+  libraryFilter: "all",
+  libraryItems: null,
+  createPromptUsed: "",
 };
+
+const HANDOFF_KEY = "ocean.handoff";
+
+function chatIdStorageKey() {
+  const id = state.me?.key?.id || state.me?.key?.prefix || "default";
+  return "ocean.play.chatId:" + id;
+}
 
 const TITLES = {
   overview: ["Overview", "Everything at a glance."],
@@ -124,8 +143,18 @@ function wireGlobal() {
     state.overview = null;
     state.keys = [];
     state.settings = null;
+    state.chats = [];
+    state.chatsLoaded = false;
+    state.chatsRestored = false;
+    state.chatsQuery = "";
+    state.currentChatId = null;
+    state.chatTitle = "";
+    state.chat = [];
+    state.attachments = [];
+    state.libraryItems = null;
     showLogin();
   });
+  window.addEventListener("resize", () => syncPlaygroundHeight());
   $$("#rail-nav [data-view], #tabbar [data-view]").forEach((button) => {
     button.addEventListener("click", () => setView(button.dataset.view));
   });
@@ -228,7 +257,19 @@ async function authenticate(key, silent) {
     await loadModels();
     const hashView = location.hash.replace(/^#\/?/, "");
     setView(TITLES[hashView] ? hashView : "overview", { skipHash: false });
-    if (!window.OceanPlatform?.chosen?.()) openPlatformGate();
+    // A handoff link (?handoff=1) skips the first-run gate; the param is left
+    // alone so a cross-document view transition is never aborted mid-flight.
+    const handoff = new URLSearchParams(location.search).has("handoff");
+    if (handoff) {
+      setTimeout(() => {
+        try {
+          const next = new URLSearchParams(location.search);
+          next.delete("handoff");
+          history.replaceState(null, "", location.pathname + (next.toString() ? "?" + next.toString() : "") + location.hash);
+        } catch {}
+      }, 700);
+    }
+    if (!handoff && !window.OceanPlatform?.chosen?.()) openPlatformGate();
     prefetchRoutes();
   } catch (error) {
     localStorage.removeItem(STORAGE_KEY);
@@ -325,6 +366,7 @@ function setView(view, { skipHash = false } = {}) {
   });
   const container = $("#view");
   container.innerHTML = "";
+  container.classList.toggle("view-playground", view === "playground");
   if (view === "overview") renderOverview();
   if (view === "playground") renderPlayground();
   if (view === "create") renderCreate();
@@ -334,6 +376,8 @@ function setView(view, { skipHash = false } = {}) {
   if (view === "docs") renderDocs();
   if (view === "settings") renderSettingsView();
   container.scrollTop = 0;
+  try { window.scrollTo(0, 0); } catch {}
+  syncPlaygroundHeight();
   revealView(container);
 }
 
@@ -763,44 +807,76 @@ async function renderPlayground() {
   ).join("");
   container.innerHTML = `
     <div class="playground">
+      <aside class="chat-side" id="chat-side" aria-label="Saved chats">
+        <div class="chat-side-head">
+          <div class="chat-side-title"><strong>Chats</strong><span class="tiny muted" id="chat-count"></span></div>
+          <div class="chat-side-head-actions">
+            <button class="btn sm primary" id="new-chat-side" type="button">+ New</button>
+            <button class="chat-side-close" id="chats-close" type="button" aria-label="Close saved chats">✕</button>
+          </div>
+        </div>
+        <div class="chat-search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <input id="chat-search" type="search" placeholder="Search chats" aria-label="Search saved chats" autocomplete="off" value="${escapeHtml(state.chatsQuery)}">
+        </div>
+        <div class="chat-list" id="chat-list" role="list"></div>
+      </aside>
+      <div class="chats-backdrop" id="chats-backdrop" aria-hidden="true"></div>
       <section class="card chat-panel">
         <div class="chat-head">
-          <div class="chat-head-left"><span class="badge admin">SSE</span><span class="tiny muted">streaming · tools · vision</span></div>
-          <div class="chat-head-actions"><a class="btn sm ghost" href="#/create">Create</a><button class="btn sm ghost" id="clear-chat">Clear</button></div>
+          <div class="chat-head-left">
+            <button class="btn sm ghost chats-toggle" id="chats-toggle" type="button" aria-label="Open saved chats" aria-expanded="false" aria-controls="chat-side">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 1.8"/></svg>
+              <span>Chats</span>
+            </button>
+            <div class="chat-head-info">
+              <strong class="chat-title" id="chat-title">${escapeHtml(state.chatTitle || "New chat")}</strong>
+              <span class="chat-save-state" id="chat-save-state" data-state="idle"></span>
+            </div>
+          </div>
+          <div class="chat-head-actions">
+            <button class="btn sm ghost" id="new-chat" type="button" title="Start a new chat">New</button>
+            <a class="btn sm ghost" href="#/create">Create</a>
+          </div>
         </div>
         <div class="messages" id="messages" role="log" aria-live="polite" aria-label="Conversation with Ocean"></div>
-        <div class="row wrap" id="suggestions" style="padding:0 13px 8px; gap:6px;"></div>
+        <div class="suggestions-row" id="suggestions"></div>
         <form class="composer" id="composer">
           <div class="pending hidden" id="pending"></div>
           <div class="composer-row">
             <button class="attach-btn" id="attach-btn" type="button" aria-label="Attach photos or files" title="Attach photos, PDFs, audio, video or documents (10-minute media, up to 150 MB)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.9 17.7a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>
             </button>
+            <button class="attach-btn" id="library-btn" type="button" aria-label="Pull from your library" title="Pull music, images, video, voice or files from Studio, Create and uploads into this message">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><path d="M17.5 14v7M14 17.5h7"/></svg>
+            </button>
             <input id="file-input" type="file" hidden multiple accept="${ATTACH_ACCEPT}">
-            <textarea id="chat-input" rows="1" placeholder="Ask Ocean anything…" aria-label="Message"></textarea>
+            <textarea id="chat-input" rows="1" placeholder="Ask Ocean…" aria-label="Message"></textarea>
             <button class="send-btn" id="send-btn" type="submit" aria-label="Send">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
             </button>
           </div>
-          <div class="play-tools">
-            <label>Model <select id="chat-model">${options}</select></label>
-            <span class="tiny muted" id="attach-note">Photos, PDFs, audio, video or documents · 10-min media · 150 MB</span>
-            <label>Temp <input type="range" id="chat-temp" class="range" min="0" max="1.5" step="0.1" value="${state.chatTemp}"><span class="mono tiny" id="temp-val">${state.chatTemp.toFixed(1)}</span></label>
-            <label class="row" style="gap:6px;cursor:pointer"><span class="switch"><input type="checkbox" id="tools-demo" ${state.toolsDemo ? "checked" : ""}><span></span></span><span>Weather tool</span></label>
-            <label class="row" style="gap:6px;cursor:pointer" title="Let Ocean search the live web when a question needs current facts"><span class="switch"><input type="checkbox" id="web-search" ${state.chatWeb ? "checked" : ""}><span></span></span><span>Web</span></label>
-            <button class="btn sm ghost" type="button" id="toggle-system">System prompt</button>
-          </div>
-          <div class="play-tools">
-            <label>Intellect
-              <select id="chat-intellect">
-                <option value="auto">Adaptive</option>
-                <option value="instant">Instant</option>
-                <option value="standard">Standard</option>
-                <option value="deep">Deep reasoning</option>
-                <option value="max">Maximum reasoning</option>
-              </select>
-            </label>
-            <span class="tiny muted" id="intellect-note">Adaptive thinks longer on hard questions.</span>
+          <div class="play-controls">
+            <div class="play-tools">
+              <label>Model <select id="chat-model">${options}</select></label>
+              <span class="tiny muted" id="attach-note">Photos, PDFs, audio, video or documents · 10-min media · 150 MB</span>
+              <label class="play-temp">Temp <input type="range" id="chat-temp" class="range" min="0" max="1.5" step="0.1" value="${state.chatTemp}"><span class="mono tiny" id="temp-val">${state.chatTemp.toFixed(1)}</span></label>
+              <label class="row" style="gap:6px;cursor:pointer"><span class="switch"><input type="checkbox" id="tools-demo" ${state.toolsDemo ? "checked" : ""}><span></span></span><span>Weather tool</span></label>
+              <label class="row" style="gap:6px;cursor:pointer" title="Let Ocean search the live web when a question needs current facts"><span class="switch"><input type="checkbox" id="web-search" ${state.chatWeb ? "checked" : ""}><span></span></span><span>Web</span></label>
+              <button class="btn sm ghost" type="button" id="toggle-system">System prompt</button>
+            </div>
+            <div class="play-tools">
+              <label>Intellect
+                <select id="chat-intellect">
+                  <option value="auto">Adaptive</option>
+                  <option value="instant">Instant</option>
+                  <option value="standard">Standard</option>
+                  <option value="deep">Deep reasoning</option>
+                  <option value="max">Maximum reasoning</option>
+                </select>
+              </label>
+              <span class="tiny muted" id="intellect-note">Adaptive thinks longer on hard questions.</span>
+            </div>
           </div>
           <div id="system-wrap" class="hidden">
             <div class="field"><label for="system-prompt">System prompt</label><textarea id="system-prompt" rows="3">${escapeHtml(state.chatSystem)}</textarea></div>
@@ -822,6 +898,9 @@ async function renderPlayground() {
   renderSuggestions();
   renderInspector();
   renderPending();
+  renderChatList();
+  renderChatTitle();
+  setChatSaveState(state.chatSaveState || "idle");
   const messagesEl = $("#messages");
   if (messagesEl && !messagesEl.dataset.copyWired) {
     messagesEl.dataset.copyWired = "1";
@@ -842,6 +921,7 @@ async function renderPlayground() {
     });
   }
   $("#attach-btn").addEventListener("click", () => $("#file-input").click());
+  $("#library-btn").addEventListener("click", () => openLibrary());
   $("#file-input").addEventListener("change", (event) => {
     addFiles(event.target.files);
     event.target.value = "";
@@ -932,20 +1012,13 @@ async function renderPlayground() {
   });
   $("#chat-input").addEventListener("input", (event) => {
     event.target.style.height = "auto";
-    event.target.style.height = Math.min(140, event.target.scrollHeight) + "px";
+    event.target.style.height = Math.min(96, event.target.scrollHeight) + "px";
   });
   $("#chat-input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       $("#composer").requestSubmit();
     }
-  });
-  $("#clear-chat").addEventListener("click", () => {
-    state.chat = [];
-    state.lastRequest = null;
-    state.lastResponse = null;
-    renderMessages();
-    renderInspector();
   });
   $$("#inspector-tabs .tab").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -954,6 +1027,29 @@ async function renderPlayground() {
       renderInspector();
     });
   });
+  // Saved chats: sidebar (desktop) or drawer (tablet / phone).
+  $("#chats-toggle")?.addEventListener("click", () => setChatDrawer(!$("#chat-side")?.classList.contains("open")));
+  $("#chats-close")?.addEventListener("click", () => setChatDrawer(false));
+  $("#chats-backdrop")?.addEventListener("click", () => setChatDrawer(false));
+  $("#new-chat")?.addEventListener("click", () => startNewChat());
+  $("#new-chat-side")?.addEventListener("click", () => startNewChat());
+  let searchTimer = null;
+  $("#chat-search")?.addEventListener("input", (event) => {
+    state.chatsQuery = event.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadChats(), 220);
+  });
+  $("#chat-list")?.addEventListener("click", (event) => {
+    const openButton = event.target.closest("[data-chat-open]");
+    if (openButton) { openChat(openButton.dataset.chatOpen); return; }
+    const pinButton = event.target.closest("[data-chat-pin]");
+    if (pinButton) { togglePinChat(pinButton.dataset.chatPin); return; }
+    const renameButton = event.target.closest("[data-chat-rename]");
+    if (renameButton) { beginRenameChat(renameButton.dataset.chatRename); return; }
+    const deleteButton = event.target.closest("[data-chat-delete]");
+    if (deleteButton) { confirmDeleteChat(deleteButton.dataset.chatDelete); return; }
+  });
+  bootPlaygroundChats();
 }
 
 function renderSuggestions() {
@@ -970,6 +1066,535 @@ function renderSuggestions() {
   $$("[data-prompt]", wrap).forEach((button) => {
     button.addEventListener("click", () => sendMessage(button.dataset.prompt));
   });
+}
+
+// ---------------- saved chats, handoff and the pull library ----------------
+
+function syncPlaygroundHeight() {
+  const container = $("#view");
+  if (!container || !container.classList.contains("view-playground")) return;
+  if (window.matchMedia("(max-width: 980px)").matches) {
+    const top = container.getBoundingClientRect().top + window.scrollY;
+    const tabbar = $("#tabbar");
+    const tabHeight = tabbar && getComputedStyle(tabbar).display !== "none" ? tabbar.getBoundingClientRect().height : 0;
+    const height = Math.max(300, Math.round(window.innerHeight - top - tabHeight - 10));
+    container.style.setProperty("--play-h", height + "px");
+  } else {
+    container.style.removeProperty("--play-h");
+  }
+}
+
+function setChatDrawer(open) {
+  const side = $("#chat-side");
+  if (!side) return;
+  side.classList.toggle("open", Boolean(open));
+  $("#chats-backdrop")?.classList.toggle("show", Boolean(open));
+  $("#chats-toggle")?.setAttribute("aria-expanded", String(Boolean(open)));
+}
+
+function chatMessageForSave(message) {
+  if (!message || !["user", "assistant", "tool"].includes(message.role)) return null;
+  if (message.streaming && !message.content) return null;
+  const out = { role: message.role };
+  if (typeof message.content === "string") out.content = message.content;
+  if (message.ts) out.ts = message.ts;
+  if (message.attachments?.length) {
+    const saved = message.attachments
+      .filter((item) => item && (item.id || item.url || item.name))
+      .map((item) => {
+        const entry = { name: item.name || "file", mime: item.mime || "", size: item.size || 0 };
+        if (item.id) entry.id = item.id;
+        const url = item.url || (item.previewUrl && /^https?:/.test(item.previewUrl) ? item.previewUrl : "");
+        if (url) entry.url = url;
+        if (item.kind) entry.kind = item.kind;
+        if (item.duration_seconds != null) entry.duration_seconds = item.duration_seconds;
+        return entry;
+      });
+    if (saved.length) out.attachments = saved;
+  }
+  for (const key of ["reasoning", "reasoningSteps", "webLinks", "tool_calls", "intellect", "model", "latency", "usage", "web", "prompt", "requestId", "feedback"]) {
+    if (message[key] !== undefined && message[key] !== null && message[key] !== "") out[key] = message[key];
+  }
+  return out;
+}
+
+function currentChatMessages() {
+  return state.chat.map(chatMessageForSave).filter(Boolean);
+}
+
+function setChatSaveState(next) {
+  state.chatSaveState = next || "idle";
+  const el = $("#chat-save-state");
+  if (!el) return;
+  el.dataset.state = state.chatSaveState;
+  el.textContent = { saving: "Saving…", error: "Not saved", saved: "Saved", idle: "" }[state.chatSaveState] || "";
+}
+
+function chatSummaryFrom(chat) {
+  return {
+    id: chat.id,
+    object: "ocean.chat.summary",
+    title: chat.title || "Untitled chat",
+    preview: chat.preview || "",
+    message_count: Array.isArray(chat.messages) ? chat.messages.length : (chat.message_count || 0),
+    created_at: chat.created_at,
+    updated_at: chat.updated_at,
+    pinned: Boolean(chat.pinned),
+    model: chat.model || null,
+    surface: chat.surface || "playground",
+  };
+}
+
+function sortChatSummaries(list) {
+  return list.slice().sort((a, b) => {
+    const pin = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pin) return pin;
+    return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
+  });
+}
+
+function updateChatSummary(chat) {
+  if (!chat || !chat.id) return;
+  const summary = chatSummaryFrom(chat);
+  const needle = state.chatsQuery.trim().toLowerCase();
+  const matches = !needle || (summary.title + " " + summary.preview).toLowerCase().includes(needle);
+  const rest = state.chats.filter((item) => item.id !== chat.id);
+  if (matches) rest.push(summary);
+  state.chats = sortChatSummaries(rest);
+  renderChatList();
+}
+
+function renderChatList() {
+  const host = $("#chat-list");
+  const countEl = $("#chat-count");
+  if (countEl) countEl.textContent = state.chats.length ? state.chats.length + (state.chatsQuery.trim() ? " found" : " saved") : "";
+  if (!host) return;
+  if (!state.chatsLoaded && !state.chats.length) {
+    host.innerHTML = '<div class="chat-empty">Loading chats…</div>';
+    return;
+  }
+  if (!state.chats.length) {
+    host.innerHTML = '<div class="chat-empty">' + (state.chatsQuery.trim() ? "No chats match that search." : "No saved chats yet. Every reply you send is saved here automatically.") + "</div>";
+    return;
+  }
+  host.innerHTML = state.chats.map((chat) => {
+    const active = chat.id === state.currentChatId;
+    const meta = [timeAgo(chat.updated_at)];
+    if (chat.message_count) meta.push(chat.message_count + (chat.message_count === 1 ? " message" : " messages"));
+    if (chat.surface === "talk") meta.push("Talk");
+    return `<div class="chat-item${active ? " active" : ""}${chat.pinned ? " pinned" : ""}" role="listitem" data-chat-id="${escapeHtml(chat.id)}">
+      <button type="button" class="chat-open" data-chat-open="${escapeHtml(chat.id)}" aria-current="${active ? "true" : "false"}">
+        <span class="chat-title">${escapeHtml(chat.title || "Untitled chat")}</span>
+        <span class="chat-sub">${escapeHtml(meta.join(" · "))}</span>
+      </button>
+      <div class="chat-acts">
+        <button type="button" class="chat-act" data-chat-pin="${escapeHtml(chat.id)}" aria-label="${chat.pinned ? "Unpin chat" : "Pin chat"}" title="${chat.pinned ? "Unpin" : "Pin to top"}">${chat.pinned ? "★" : "☆"}</button>
+        <button type="button" class="chat-act" data-chat-rename="${escapeHtml(chat.id)}" aria-label="Rename chat" title="Rename">✎</button>
+        <button type="button" class="chat-act danger" data-chat-delete="${escapeHtml(chat.id)}" aria-label="Delete chat" title="Delete">✕</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderChatTitle() {
+  const el = $("#chat-title");
+  if (el) el.textContent = state.chatTitle || "New chat";
+  const stateEl = $("#chat-save-state");
+  if (stateEl) setChatSaveState(state.chatSaveState);
+}
+
+async function loadChats() {
+  try {
+    const query = state.chatsQuery.trim();
+    const payload = await api("/v1/chats?limit=80" + (query ? "&q=" + encodeURIComponent(query) : ""));
+    state.chats = payload.data || [];
+    state.chatsLoaded = true;
+  } catch {
+    if (!state.chatsLoaded) state.chatsLoaded = true;
+  }
+  renderChatList();
+}
+
+function queueChatSave() {
+  clearTimeout(state.chatSaveTimer);
+  state.chatSaveTimer = null;
+  const run = async () => {
+    const messages = currentChatMessages();
+    if (!messages.length) return null;
+    setChatSaveState("saving");
+    try {
+      if (!state.currentChatId) {
+        const chat = await api("/v1/chats", { method: "POST", body: { messages, model: state.chatModel, surface: "playground" } });
+        state.currentChatId = chat.id;
+        state.chatTitle = chat.title || "";
+        try { localStorage.setItem(chatIdStorageKey(), chat.id); } catch {}
+        updateChatSummary(chat);
+      } else {
+        const chat = await api("/v1/chats/" + encodeURIComponent(state.currentChatId), { method: "PATCH", body: { messages } });
+        state.chatTitle = chat.title || state.chatTitle;
+        updateChatSummary(chat);
+      }
+      setChatSaveState("saved");
+      renderChatTitle();
+      return state.currentChatId;
+    } catch (error) {
+      setChatSaveState("error");
+      throw error;
+    }
+  };
+  const next = (state.chatSavePromise || Promise.resolve()).catch(() => {}).then(run);
+  state.chatSavePromise = next;
+  return next;
+}
+
+function scheduleChatSave(delay = 700) {
+  if (!state.chat.length) return;
+  clearTimeout(state.chatSaveTimer);
+  state.chatSaveTimer = setTimeout(() => { queueChatSave().catch(() => {}); }, delay);
+}
+
+async function saveChatNow() {
+  if (!state.chat.length && !state.currentChatId) return null;
+  return queueChatSave().catch(() => null);
+}
+
+function clearChatView() {
+  state.currentChatId = null;
+  state.chatTitle = "";
+  state.chat = [];
+  state.attachments = [];
+  state.lastRequest = null;
+  state.lastResponse = null;
+  try { localStorage.removeItem(chatIdStorageKey()); } catch {}
+  renderPending();
+  renderMessages();
+  renderInspector();
+  renderChatTitle();
+  setChatSaveState("idle");
+  renderChatList();
+}
+
+async function startNewChat({ focus = true } = {}) {
+  if (state.busy && state.abort) { try { state.abort.abort(); } catch {} }
+  try { await saveChatNow(); } catch {}
+  clearChatView();
+  setChatDrawer(false);
+  if (focus) setTimeout(() => $("#chat-input")?.focus(), 30);
+}
+
+function applyLoadedChat(chat) {
+  state.currentChatId = chat.id;
+  state.chatTitle = chat.title || "";
+  try { localStorage.setItem(chatIdStorageKey(), chat.id); } catch {}
+  state.chat = (chat.messages || []).map((message) => ({
+    ...message,
+    streaming: false,
+    attachments: (message.attachments || []).map((item) => ({
+      ...item,
+      uid: Math.random().toString(36).slice(2, 9),
+      status: "ready",
+      previewUrl: item.url && /^image\//.test(item.mime || "") ? item.url : null,
+    })),
+  }));
+  state.attachments = [];
+  state.lastRequest = null;
+  state.lastResponse = null;
+  state.chatSaveState = "saved";
+  renderPending();
+  renderMessages();
+  renderInspector();
+  renderChatTitle();
+  renderChatList();
+}
+
+async function openChat(id) {
+  if (!id) return;
+  if (id === state.currentChatId) { setChatDrawer(false); return; }
+  if (state.busy && state.abort) { try { state.abort.abort(); } catch {} }
+  try { await saveChatNow(); } catch {}
+  try {
+    const chat = await api("/v1/chats/" + encodeURIComponent(id));
+    applyLoadedChat(chat);
+    setChatDrawer(false);
+    const messagesEl = $("#messages");
+    if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+    toast("Opened · " + (chat.title || "saved chat"));
+  } catch (error) {
+    toast(error.message);
+    loadChats();
+  }
+}
+
+async function restoreLastChat() {
+  let savedId = null;
+  try { savedId = localStorage.getItem(chatIdStorageKey()); } catch {}
+  if (!savedId) return;
+  try {
+    const chat = await api("/v1/chats/" + encodeURIComponent(savedId));
+    if (state.chat.length || state.busy || state.view !== "playground" || !$("#messages")) return;
+    applyLoadedChat(chat);
+  } catch {
+    try { localStorage.removeItem(chatIdStorageKey()); } catch {}
+  }
+}
+
+function bootPlaygroundChats() {
+  const handoff = readHandoff();
+  if (handoff) {
+    state.chatsRestored = true;
+    applyHandoff(handoff);
+    loadChats();
+    return;
+  }
+  loadChats();
+  if (!state.chatsRestored) {
+    state.chatsRestored = true;
+    if (!state.chat.length) restoreLastChat();
+  }
+}
+
+function beginRenameChat(id) {
+  const host = $("#chat-list");
+  const items = host ? Array.from(host.querySelectorAll("[data-chat-id]")) : [];
+  const row = items.find((item) => item.dataset.chatId === id);
+  const titleEl = row?.querySelector(".chat-title");
+  if (!titleEl) return;
+  const existing = state.chats.find((chat) => chat.id === id);
+  const current = existing?.title || titleEl.textContent || "";
+  const input = document.createElement("input");
+  input.className = "chat-rename";
+  input.value = current;
+  input.maxLength = 90;
+  input.setAttribute("aria-label", "Chat name");
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const value = input.value.trim();
+    if (save && value && value !== current) {
+      try {
+        const chat = await api("/v1/chats/" + encodeURIComponent(id), { method: "PATCH", body: { title: value } });
+        updateChatSummary(chat);
+        if (state.currentChatId === id) { state.chatTitle = chat.title; renderChatTitle(); }
+        toast("Chat renamed");
+        return;
+      } catch (error) { toast(error.message); }
+    }
+    renderChatList();
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); finish(true); }
+    else if (event.key === "Escape") { event.preventDefault(); finish(false); }
+  });
+  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("click", (event) => event.stopPropagation());
+}
+
+async function togglePinChat(id) {
+  const chat = state.chats.find((item) => item.id === id);
+  if (!chat) return;
+  try {
+    const updated = await api("/v1/chats/" + encodeURIComponent(id), { method: "PATCH", body: { pinned: !chat.pinned } });
+    updateChatSummary(updated);
+    toast(updated.pinned ? "Pinned to top" : "Unpinned");
+  } catch (error) { toast(error.message); }
+}
+
+function confirmDeleteChat(id) {
+  const chat = state.chats.find((item) => item.id === id);
+  if (!chat) return;
+  confirmModal({
+    title: "Delete this chat?",
+    message: "“" + (chat.title || "Untitled chat") + "” will be removed from your saved chats. This cannot be undone.",
+    confirmLabel: "Delete",
+    danger: true,
+    onConfirm: async () => {
+      await api("/v1/chats/" + encodeURIComponent(id), { method: "DELETE" });
+      state.chats = state.chats.filter((item) => item.id !== id);
+      if (state.currentChatId === id) clearChatView();
+      else renderChatList();
+      toast("Chat deleted");
+    },
+  });
+}
+
+function readHandoff() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(HANDOFF_KEY);
+    if (raw) localStorage.removeItem(HANDOFF_KEY);
+  } catch { return null; }
+  if (!raw) return null;
+  let data = null;
+  try { data = JSON.parse(raw); } catch { return null; }
+  if (!data || typeof data !== "object") return null;
+  if (data.at && Date.now() - data.at > 15 * 60 * 1000) return null;
+  return data;
+}
+
+function attachmentFromItem(item) {
+  const mime = item.mime || item.mime_type || "application/octet-stream";
+  const url = item.url || "";
+  return {
+    uid: Math.random().toString(36).slice(2, 9),
+    file: null,
+    name: item.name || item.filename || "file",
+    mime,
+    size: item.size ?? item.bytes ?? 0,
+    status: "ready",
+    id: item.id || item.file_id || null,
+    dataUrl: null,
+    url,
+    previewUrl: url && /^image\//.test(mime) ? url : null,
+    duration_seconds: item.duration_seconds,
+  };
+}
+
+function addExistingAttachment(item) {
+  const id = item && (item.id || item.file_id);
+  if (!id) { toast("That item has no saved file to attach."); return false; }
+  if (state.attachments.some((existing) => existing.id === id)) { toast("Already attached."); return true; }
+  if (state.attachments.length >= MAX_ATTACHMENTS) { toast("Up to " + MAX_ATTACHMENTS + " files per message."); return false; }
+  state.attachments.push(attachmentFromItem({ ...item, id }));
+  renderPending();
+  return true;
+}
+
+async function applyHandoff(data) {
+  if (state.chat.length) await startNewChat({ focus: false });
+  const input = $("#chat-input");
+  if (input && typeof data.prompt === "string" && data.prompt.trim()) {
+    input.value = data.prompt.slice(0, 4000);
+    input.dispatchEvent(new Event("input"));
+  }
+  let attached = 0;
+  for (const item of (Array.isArray(data.attachments) ? data.attachments.slice(0, MAX_ATTACHMENTS) : [])) {
+    if (addExistingAttachment(item)) attached += 1;
+  }
+  const source = data.source ? data.source + " → " : "";
+  if (data.send && ((input && input.value.trim()) || state.attachments.length)) {
+    const text = input ? input.value.trim() : "";
+    if (input) { input.value = ""; input.style.height = "auto"; }
+    const attachments = state.attachments.slice();
+    clearPending();
+    await waitForUploads(attachments);
+    sendMessage(text, { attachments });
+    return;
+  }
+  toast(source + "loaded in chat" + (attached ? " with " + attached + " file" + (attached === 1 ? "" : "s") : "") + " — press send");
+  setTimeout(() => input?.focus(), 60);
+}
+
+function handoffToChat(payload) {
+  try {
+    localStorage.setItem(HANDOFF_KEY, JSON.stringify({ ...payload, at: Date.now() }));
+  } catch {
+    toast("Could not stage that handoff.");
+    return;
+  }
+  if (state.view === "playground") {
+    const data = readHandoff();
+    if (data) applyHandoff(data);
+  } else {
+    setView("playground");
+  }
+}
+
+function libraryCategory(item) {
+  const purpose = String(item.purpose || "");
+  const mime = String(item.mime || "");
+  if (purpose === "assistant" || purpose === "user") return { id: "upload", label: "Upload" };
+  if (purpose === "composition" || purpose.includes("music") || /midi/.test(mime)) return { id: "music", label: "Music" };
+  if (item.kind === "image") return { id: "image", label: "Image" };
+  if (item.kind === "video") return { id: "video", label: "Video" };
+  if (item.kind === "audio") return { id: "voice", label: "Voice" };
+  return { id: "doc", label: "Doc" };
+}
+
+async function loadLibraryItems() {
+  const [creations, files] = await Promise.all([
+    api("/v1/creations?limit=100").catch(() => ({ data: [] })),
+    api("/v1/files").catch(() => ({ data: [] })),
+  ]);
+  const map = new Map();
+  for (const item of [...(creations.data || []), ...(files.data || [])]) {
+    if (!item || !item.id) continue;
+    const prev = map.get(item.id) || {};
+    map.set(item.id, {
+      id: item.id,
+      name: item.filename || prev.name || "file",
+      mime: item.mime_type || item.mime || prev.mime || "",
+      size: item.bytes ?? prev.size ?? 0,
+      kind: item.kind || prev.kind || "file",
+      purpose: item.purpose || prev.purpose || "",
+      url: item.url || prev.url || "",
+      duration_seconds: item.duration_seconds ?? prev.duration_seconds,
+      created_at: item.created_at || prev.created_at || 0,
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+}
+
+function renderLibrary(items, filter) {
+  const host = $("#library");
+  if (!host) return;
+  const categories = ["music", "image", "video", "voice", "doc", "upload"];
+  const labels = { music: "Music", image: "Images", video: "Video", voice: "Voice", doc: "Docs", upload: "Uploads" };
+  const counts = {};
+  items.forEach((item) => {
+    const cat = libraryCategory(item).id;
+    counts[cat] = (counts[cat] || 0) + 1;
+  });
+  const tabs = [["all", "All", items.length], ...categories.filter((id) => counts[id]).map((id) => [id, labels[id], counts[id]])];
+  const shown = items.filter((item) => filter === "all" || libraryCategory(item).id === filter);
+  const isAdded = (id) => state.attachments.some((attachment) => attachment.id === id);
+  const rows = shown.map((item) => {
+    const cat = libraryCategory(item);
+    const mime = item.mime || "";
+    const thumb = mime.startsWith("image/") && item.url
+      ? `<img src="${escapeHtml(item.url)}" alt="" loading="lazy">`
+      : `<span>${escapeHtml(mime.includes("midi") ? "MIDI" : (fileExtension(item.name) || cat.label.slice(0, 4).toUpperCase()))}</span>`;
+    const metaBits = [cat.label, item.duration_seconds ? formatDuration(item.duration_seconds) : "", formatBytes(item.size), item.created_at ? timeAgo(new Date(item.created_at * 1000).toISOString()) : ""].filter(Boolean);
+    const added = isAdded(item.id);
+    return `<button type="button" class="library-item${added ? " added" : ""}" data-library-pick="${escapeHtml(item.id)}" role="listitem">
+      <span class="library-thumb">${thumb}</span>
+      <span class="library-main"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(metaBits.join(" · "))}</small></span>
+      <span class="library-add">${added ? "Added ✓" : "Attach"}</span>
+    </button>`;
+  }).join("");
+  host.innerHTML =
+    `<div class="library-tabs" role="tablist">${tabs.map(([id, label, count]) => `<button type="button" class="library-tab${filter === id ? " active" : ""}" data-library-filter="${id}" role="tab" aria-selected="${filter === id}">${escapeHtml(label)} <span>${count}</span></button>`).join("")}</div>` +
+    `<div class="library-list">${rows || '<div class="library-note">Nothing here yet. Compose in Studio or make something in Create and it lands here.</div>'}</div>` +
+    `<div class="library-foot"><span class="tiny muted">Tap to attach to your next message · up to ${MAX_ATTACHMENTS} files</span><button type="button" class="btn sm primary" data-library-done>Done</button></div>`;
+  host.onclick = (event) => {
+    const tab = event.target.closest("[data-library-filter]");
+    if (tab) { state.libraryFilter = tab.dataset.libraryFilter; renderLibrary(items, state.libraryFilter); return; }
+    const done = event.target.closest("[data-library-done]");
+    if (done) { closeModal(); setTimeout(() => $("#chat-input")?.focus(), 40); return; }
+    const pick = event.target.closest("[data-library-pick]");
+    if (!pick) return;
+    const item = items.find((entry) => entry.id === pick.dataset.libraryPick);
+    if (item && addExistingAttachment(item)) {
+      toast(item.name + " attached — ask Ocean about it");
+      renderLibrary(items, filter);
+    }
+  };
+}
+
+async function openLibrary() {
+  state.libraryItems = null;
+  state.libraryFilter = "all";
+  openModal("Pull from your library", '<div id="library" class="library"><div class="library-note">Loading your music, images, videos, voice and files…</div></div>');
+  try {
+    const items = await loadLibraryItems();
+    renderLibrary(items, state.libraryFilter);
+  } catch (error) {
+    const host = $("#library");
+    if (host) host.innerHTML = '<div class="library-note">' + escapeHtml(error.message) + "</div>";
+  }
 }
 
 function sleep(ms) {
@@ -1063,6 +1688,8 @@ async function uploadAttachment(attachment) {
       throw failure;
     }
     attachment.id = payload.id;
+    attachment.url = payload.url || null;
+    attachment.kind = payload.kind || null;
     attachment.duration_seconds = payload.duration_seconds;
     attachment.status = "ready";
   } catch (error) {
@@ -1265,6 +1892,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
   const assistant = { role: "assistant", content: "", streaming: true, tool_calls: [], prompt: lastUserPromptText() };
   state.chat.push(assistant);
   renderMessages();
+  scheduleChatSave(350);
 
   const messages = [];
   if (state.chatSystem.trim()) messages.push({ role: "system", content: state.chatSystem.trim() });
@@ -1421,6 +2049,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
     };
     renderMessages();
     renderInspector();
+    queueChatSave().catch(() => {});
 
     if (assistant.tool_calls.length && state.toolsDemo && toolRound < 2) {
       for (const call of assistant.tool_calls) {
@@ -1447,6 +2076,7 @@ async function sendMessage(text, { toolRound = 0, attachments = [] } = {}) {
     state.lastResponse = { model: state.chatModel, latencyMs: Date.now() - started, usage, payload: { error: error.message } };
     renderMessages();
     renderInspector();
+    queueChatSave().catch(() => {});
     toast(error.message);
   } finally {
     state.busy = false;
@@ -1593,6 +2223,22 @@ function renderCreate() {
     });
   }
   $("#refresh-creations").addEventListener("click", () => loadCreations());
+  const creationsHost = $("#creations");
+  if (creationsHost) {
+    creationsHost.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-ask-creation]");
+      if (!button) return;
+      const item = state.creations.find((entry) => entry.id === button.dataset.askCreation);
+      if (!item) return;
+      const mime = String(item.mime_type || "");
+      const kindLabel = item.kind === "audio" ? (mime.includes("midi") ? "MIDI file" : "audio track") : (item.kind || "file");
+      handoffToChat({
+        prompt: 'I made this ' + kindLabel + ' in Create ("' + item.filename + '"). Look at it, tell me what works, and suggest how to make it better.',
+        attachments: [{ id: item.id, name: item.filename, mime, size: item.bytes || 0, url: item.url }],
+        source: "Create",
+      });
+    });
+  }
   if (state.createResult) showCreateResult(state.createResult);
   renderCreations();
   loadCreations();
@@ -1685,6 +2331,7 @@ async function submitCreate(event) {
     return;
   }
   const kind = state.createKind;
+  state.createPromptUsed = prompt;
   try {
     if (kind === "image") await createImage(prompt);
     else if (kind === "video") await createVideo(prompt);
@@ -1807,9 +2454,24 @@ async function createFile(prompt) {
   const payload = await api("/v1/files/generate", { method: "POST", body: { format, prompt, title: title || undefined } });
   setCreateBusy(false);
   setCreateStatus("");
-  state.createResult = { kind: "file", url: payload.file.url, filename: payload.file.filename, mime: payload.file.mime_type, bytes: payload.file.bytes, format: payload.format, model: payload.label };
+  state.createResult = { kind: "file", url: payload.file.url, filename: payload.file.filename, mime: payload.file.mime_type, bytes: payload.file.bytes, file_id: payload.file.id, format: payload.format, model: payload.label };
   showCreateResult(state.createResult);
   toast(payload.label + " ready");
+}
+
+function creationAttachment(result) {
+  if (!result || !result.file_id) return [];
+  return [{ id: result.file_id, name: result.filename, mime: result.mime, size: result.bytes || 0, url: result.url }];
+}
+
+function askOceanAboutCreation(result, prompt) {
+  const kindLabel = { image: "image", video: "video", audio: result.music ? "music track" : "audio clip", file: "document" }[result.kind] || "file";
+  const made = prompt || state.createPromptUsed || "";
+  handoffToChat({
+    prompt: "I just made this " + kindLabel + " in Create" + (made ? ': "' + made + '"' : "") + ". Look at it, tell me what works and what I should improve, then suggest the next version.",
+    attachments: creationAttachment(result),
+    source: "Create",
+  });
 }
 
 function showCreateResult(result) {
@@ -1817,6 +2479,7 @@ function showCreateResult(result) {
   if (!host) return;
   const actions = '<a class="btn sm primary" href="' + result.url + '" download="' + escapeHtml(result.filename) + '">Download</a>' +
     '<button class="btn sm ghost" type="button" data-copy-url="' + result.url + '">Copy link</button>' +
+    '<button class="btn sm ghost" type="button" id="create-ask" title="Open this in the main chat and ask Ocean about it">Ask Ocean in chat</button>' +
     '<button class="btn sm ghost" type="button" id="create-again">Change it</button>';
   let media = "";
   if (result.kind === "image") media = '<img class="result-media" src="' + result.url + '" alt="Generated image">';
@@ -1835,6 +2498,7 @@ function showCreateResult(result) {
       toast("Link copied");
     });
   });
+  $("#create-ask")?.addEventListener("click", () => askOceanAboutCreation(result, state.createPromptUsed));
   $("#create-again")?.addEventListener("click", () => {
     state.createResult = null;
     host.innerHTML = "";
@@ -1866,7 +2530,10 @@ function renderCreations() {
     else if (item.kind === "video") body = '<video src="' + item.url + '" muted playsinline preload="metadata"></video>';
     else body = '<div class="creation-icon">' + escapeHtml(badge) + "</div>";
     const flag = ["image", "video", "audio"].includes(item.kind) ? '<span class="creation-badge">' + escapeHtml(badge) + "</span>" : "";
-    return '<a class="creation" href="' + item.url + '" download="' + escapeHtml(item.filename) + '" title="' + escapeHtml(item.filename) + '">' + flag + body + '<span class="creation-label">' + escapeHtml(item.filename) + "</span></a>";
+    return '<div class="creation">' +
+      '<a class="creation-link" href="' + item.url + '" download="' + escapeHtml(item.filename) + '" title="' + escapeHtml(item.filename) + '">' + flag + body + '<span class="creation-label">' + escapeHtml(item.filename) + "</span></a>" +
+      '<button type="button" class="creation-ask" data-ask-creation="' + escapeHtml(item.id) + '">Ask Ocean in chat</button>' +
+      "</div>";
   }).join("");
 }
 
@@ -2180,7 +2847,10 @@ function renderDocs() {
       ${endpointRow("POST", "/v1/videos/generations", "Start a video render. Returns 202 with a job id to poll.")}
       ${endpointRow("GET", "/v1/videos/:id", "Poll a video render: queued, running, completed or failed.")}
       ${endpointRow("POST", "/v1/files/generate", "Generate a real file: PDF, DOCX, XLSX, PPTX, CSV, MD, HTML, SVG, ICS or ZIP.")}
-      ${endpointRow("GET", "/v1/creations", "Everything this key has generated, with signed download URLs.")}
+      ${endpointRow("GET", "/v1/creations", "Everything this key has generated, with signed download URLs: images, video, voice, music (hosted and composed WAV/MIDI) and documents.")}
+      ${endpointRow("GET", "/v1/chats", "Saved chats for this key, pinned first, searchable with ?q= and filterable with ?surface=talk.")}
+      ${endpointRow("POST", "/v1/chats", "Save a chat: { title?, messages?, model?, surface? }. Untitled chats take their name from the first user message.")}
+      ${endpointRow("GET/PATCH/DELETE", "/v1/chats/:id", "Read, rename, pin or replace the messages of a saved chat, or delete it.")}
       ${endpointRow("POST", "/v1/embeddings", "Text embeddings. Needs a Gemini key.")}
       ${endpointRow("GET", "/v1/models", "Aliases plus the upstream catalog.")}
       ${endpointRow("GET", "/v1/me", "The current key, limits and today's usage.")}
@@ -2916,6 +3586,27 @@ function commandCatalog() {
       icon: commandIcon("#rail-nav [data-view='playground'] svg"),
       run: () => { setView("playground"); setTimeout(() => $("#chat-input")?.focus(), 60); },
     });
+    items.push({
+      group: "Actions",
+      label: "New chat",
+      hint: "Start a fresh conversation",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
+      run: () => { setView("playground"); setTimeout(() => startNewChat(), 40); },
+    });
+    items.push({
+      group: "Actions",
+      label: "Pull from your library",
+      hint: "Attach music, images, video, voice or files to chat",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><path d="M17.5 14v7M14 17.5h7"/></svg>',
+      run: () => { setView("playground"); setTimeout(() => openLibrary(), 80); },
+    });
+    items.push({
+      group: "Actions",
+      label: "Saved chats",
+      hint: "Open the chat history drawer",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 1.8"/></svg>',
+      run: () => { setView("playground"); setTimeout(() => setChatDrawer(true), 60); },
+    });
   }
   return items;
 }
@@ -3328,6 +4019,7 @@ async function sendFeedback(index, rating) {
       },
     });
     toast(rating === "up" ? "Rewarded +1 · Ocean will lean into that" : "Noted −1 · Ocean will learn from this");
+    scheduleChatSave(150);
   } catch (error) {
     message.feedback = null;
     renderMessages();

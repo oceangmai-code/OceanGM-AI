@@ -12,12 +12,12 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <script src="/theme.js?v=20261228a"></script>
-  <script src="/markdown.js?v=20261228a"></script>
-  <link rel="stylesheet" href="/ocean.css?v=20261228a">
-  <link rel="stylesheet" href="/studio.css?v=20261228a">
-  <link rel="stylesheet" href="/shell.css?v=20261228a">
-  <script src="/shell.js?v=20261228a" defer></script>
+  <script src="/theme.js?v=20261229d"></script>
+  <script src="/markdown.js?v=20261229d"></script>
+  <link rel="stylesheet" href="/ocean.css?v=20261229d">
+  <link rel="stylesheet" href="/studio.css?v=20261229d">
+  <link rel="stylesheet" href="/shell.css?v=20261229d">
+  <script src="/shell.js?v=20261229d" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to the studio</a>
@@ -111,6 +111,7 @@
             <h2 class="card-title" id="theory-title">Theory lab</h2>
             <p class="card-sub">Every chord in the key, spelled correctly. Tap a row to hear it.</p>
           </div>
+          <button class="btn ghost sm" type="button" id="theory-chat" title="Ask Ocean to explain this key in the main chat">Ask in chat</button>
         </div>
         <div class="studio-row two">
           <label class="field"><span>Key</span><select id="t-key"></select></label>
@@ -166,7 +167,7 @@
         <button class="btn primary" type="submit" id="music-ask-btn">Ask</button>
       </form>
       <div class="answer-wrap" id="music-answer-wrap" hidden>
-        <div class="answer-tools"><button class="btn ghost sm" type="button" id="music-copy">Copy answer</button></div>
+        <div class="answer-tools"><button class="btn ghost sm" type="button" id="music-copy">Copy answer</button><button class="btn ghost sm" type="button" id="music-chat">Continue in main chat</button></div>
         <div class="answer" id="music-answer" aria-live="polite"></div>
       </div>
     </section>
@@ -196,7 +197,7 @@
       <section class="card web-reader-card">
         <div class="card-head">
           <div><h2 class="card-title">Reader</h2><p class="card-sub" id="reader-sub">Pick Read on a result.</p></div>
-          <button class="btn ghost sm" type="button" id="reader-copy" hidden>Copy text</button>
+          <div class="card-actions"><button class="btn ghost sm" type="button" id="reader-copy" hidden>Copy text</button><button class="btn ghost sm" type="button" id="reader-chat" hidden>Open in chat</button></div>
         </div>
         <article id="web-reader" class="page-reader"><p class="muted">The page text appears here as plain text, with scripts and tracking removed.</p></article>
       </section>
@@ -221,7 +222,7 @@
         <button class="btn ghost" type="button" id="web-ask-stop" hidden>Stop</button>
       </form>
       <div class="answer-wrap" id="web-answer-wrap" hidden>
-        <div class="answer-tools"><button class="btn ghost sm" type="button" id="web-copy">Copy answer</button></div>
+        <div class="answer-tools"><button class="btn ghost sm" type="button" id="web-copy">Copy answer</button><button class="btn ghost sm" type="button" id="web-chat">Continue in main chat</button></div>
         <div class="answer" id="web-answer" aria-live="polite"></div>
       </div>
     </section>
@@ -275,7 +276,7 @@
     <section class="agent-run" id="agent-run" hidden aria-live="polite">
       <div class="agent-head">
         <div><h2 id="agent-title">Working</h2><p class="muted" id="agent-status">Starting</p></div>
-        <button class="btn ghost sm" id="agent-copy" type="button" hidden>Copy reply</button>
+        <div class="card-actions"><button class="btn ghost sm" id="agent-copy" type="button" hidden>Copy reply</button><button class="btn ghost sm" id="agent-chat" type="button" hidden>Continue in main chat</button></div>
       </div>
       <div class="steps" id="agent-steps-list"></div>
       <div class="agent-reply card" id="agent-reply" hidden></div>
@@ -299,6 +300,6 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<script src="/studio.js?v=20261228a"></script>
+<script src="/studio.js?v=20261229d"></script>
 </body>
 </html>
