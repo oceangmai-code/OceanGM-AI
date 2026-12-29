@@ -3101,7 +3101,7 @@ describe("OCEAN AI", () => {
       assert.ok(html.indexOf('data-platform-choice="ios"') < html.indexOf('data-platform-choice="android"'));
       assert.ok(html.indexOf('data-platform-choice="android"') < html.indexOf('data-platform-choice="web"'), "options are ordered iPhone, Android, web");
       assert.ok(html.includes('rel="modulepreload"'));
-      assert.ok(html.includes("20261229d"));
+      assert.ok(html.includes("20261229e"));
       assert.ok(String(home.headers.get("link") || "").includes("ocean.css"));
 
       const pricing = await fetch("http://127.0.0.1:" + app._port + "/pricing");
@@ -3411,7 +3411,7 @@ describe("OCEAN AI", () => {
       assert.match(studioHtml, /class="ocean-pagenav"/);
       assert.match(await fetch(base + "/app.js").then((response) => response.text()), /delta\.images/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v36/);
+      assert.match(sw, /ocean-shell-v37/);
       assert.match(sw, /markdown\.js/);
     });
   });
@@ -3760,9 +3760,9 @@ describe("OCEAN AI", () => {
       const base = "http://127.0.0.1:" + app._port;
       for (const [pagePath] of [["/"], ["/talk"], ["/muse"], ["/studio"], ["/mail"], ["/pricing"]]) {
         const html = await fetch(base + pagePath).then((response) => response.text());
-        assert.match(html, /\/shell\.css\?v=20261229d/, pagePath + " loads shell.css");
-        assert.match(html, /\/shell\.js\?v=20261229d/, pagePath + " loads shell.js");
-        assert.match(html, /20261229d/, pagePath + " uses the new asset stamp");
+        assert.match(html, /\/shell\.css\?v=20261229e/, pagePath + " loads shell.css");
+        assert.match(html, /\/shell\.js\?v=20261229e/, pagePath + " loads shell.js");
+        assert.match(html, /20261229e/, pagePath + " uses the new asset stamp");
       }
       const shellCss = await fetch(base + "/shell.css").then((response) => response.text());
       assert.match(shellCss, /@view-transition\s*\{\s*navigation:\s*auto/);
@@ -3794,7 +3794,7 @@ describe("OCEAN AI", () => {
       assert.match(links, /class="ocean-sources"/);
       assert.match(links, /href="https:\/\/docs\.example\.org"/);
       const sw = await fetch(base + "/sw.js").then((response) => response.text());
-      assert.match(sw, /ocean-shell-v36/);
+      assert.match(sw, /ocean-shell-v37/);
       assert.match(sw, /shell\.js/);
       assert.match(sw, /mail\.js/);
       const studio = await fetch(base + "/studio").then((response) => response.text());
@@ -4179,7 +4179,7 @@ describe("OCEAN AI", () => {
       assert.match(talkJs, /surface: "talk"/);
       assert.match(talkJs, /saveTalkChat/);
       const css = await fetch(base + "/ocean.css").then((response) => response.text());
-      for (const token of [".chat-side", ".chat-list", ".library-item", "var(--code-bg", "grid-auto-columns: minmax(0, 1fr)"]) {
+      for (const token of [".chat-side", ".chat-list", ".library-item", "var(--code-bg", "grid-auto-columns: minmax(0, 1fr)", ".msg-bubble pre { background: var(--code-bg)"]) {
         assert.ok(css.includes(token), "ocean.css includes " + token);
       }
       const shellCss = await fetch(base + "/shell.css").then((response) => response.text());

@@ -2642,3 +2642,7 @@ pre.code { white-space: pre-wrap; word-break: break-word; }
   .attach-btn { width: 40px; height: 40px; }
   .send-btn { width: 40px; height: 40px; }
 }
+
+/* Chat message code blocks follow the theme instead of the old fixed-dark legacy rule. */
+.msg-bubble pre { background: var(--code-bg); color: var(--text); border: 1px solid var(--line); }
+.msg-bubble pre code { background: transparent; color: inherit; }
